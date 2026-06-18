@@ -1,0 +1,39 @@
+//! boot-manager: kernel and boot-entry custody for atomic, slice-based systems.
+//!
+//! The policy brain (which kernels to keep) is pure and lives in [`policy`].
+//! The mechanism (how kernels are stored, synced to the ESP, and tracked across
+//! boots) is expressed as trait seams so it can be backed by immutable signed
+//! slices rather than by mutating a live `/usr`. See `docs/DESIGN.md`.
+
+pub mod esp;
+pub mod journal;
+pub mod kernel;
+pub mod manager;
+pub mod policy;
+pub mod store;
+
+pub use kernel::{Kernel, KernelType};
+pub use manager::{Manager, UpdateReport};
+pub use policy::{compute_keep_set, Keep, KeepDecision, KeepReason, RetentionConfig};
+
+#[derive(Debug)]
+pub enum Error {
+    /// The running kernel could not be determined, so GC is refused outright.
+    RunningKernelUnknown,
+    Store(String),
+    Esp(String),
+    Journal(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::RunningKernelUnknown => write!(f, "running kernel unknown; refusing GC"),
+            Error::Store(m) => write!(f, "slice store: {m}"),
+            Error::Esp(m) => write!(f, "esp: {m}"),
+            Error::Journal(m) => write!(f, "boot journal: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

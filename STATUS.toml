@@ -1,0 +1,23 @@
+phase = "design"
+api_stable = false
+
+[progress]
+summary = "Scaffolded. Pure keep-set policy core implemented and tested; mechanism (slice store, ESP writer, boot journal) expressed as trait seams, not yet backed by real implementations."
+
+[notes]
+done = [
+  "policy::compute_keep_set -- per-type keep-set (running/tip/last-good + X-extra), 5 unit tests",
+  "trait seams: SliceStore, EspWriter, BootJournal",
+  "manager::update orchestration (GC refused when running kernel unknown)",
+  "docs/DESIGN.md -- full plan",
+]
+next = [
+  "back SliceStore with real signed-erofs content-addressed slices",
+  "EspWriter: systemd-boot/BLS backend",
+  "BootJournal: /var success markers + report-booted CLI + boot-assessment unit",
+  "resolve initramfs ownership and ESP-sizing/XBOOTLDR open questions",
+]
+
+[blockers]
+internal = []
+external = []
