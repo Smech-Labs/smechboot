@@ -11,6 +11,7 @@ pub mod initrd;
 pub mod journal;
 pub mod kernel;
 pub mod manager;
+pub mod meta;
 pub mod policy;
 pub mod store;
 pub mod systemd_boot;

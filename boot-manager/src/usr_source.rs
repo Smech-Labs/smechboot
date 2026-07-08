@@ -20,9 +20,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::kernel::Kernel;
+use crate::meta;
 use crate::store::{KernelArtifacts, KernelSource};
 use crate::Error;
 
@@ -72,8 +73,11 @@ impl KernelSource for UsrKernelSource {
             if !self.erofs(kver).exists() {
                 continue;
             }
-            let meta = parse_meta(&entry.path())?;
-            out.push(Kernel::new(kver, meta.ktype, meta.release));
+            let path = entry.path();
+            let text = fs::read_to_string(&path).map_err(|e| Error::Store(format!("read {}: {e}", path.display())))?;
+            let (ktype, release) =
+                meta::parse(&text).map_err(|m| Error::Store(format!("{}: {m}", path.display())))?;
+            out.push(Kernel::new(kver, ktype, release));
         }
         out.sort_by(|a, b| a.kver.cmp(&b.kver));
         Ok(out)
@@ -127,53 +131,6 @@ impl KernelSource for UsrKernelSource {
             image,
         }))
     }
-}
-
-struct Meta {
-    ktype: String,
-    release: u64,
-}
-
-/// Parse the two-key `<kver>.meta` sidecar. Full-line `#` comments and blank
-/// lines are ignored; unknown keys are ignored so the contract can grow keys
-/// without breaking older readers.
-fn parse_meta(path: &Path) -> Result<Meta, Error> {
-    let text = fs::read_to_string(path).map_err(|e| Error::Store(format!("read {}: {e}", path.display())))?;
-    let mut ktype = None;
-    let mut release = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (key, val) = line.split_once('=').ok_or_else(|| meta_err(path, "expected `key = value`"))?;
-        match key.trim() {
-            "type" => {
-                let v = val.trim();
-                let s = v
-                    .strip_prefix('"')
-                    .and_then(|v| v.strip_suffix('"'))
-                    .ok_or_else(|| meta_err(path, "`type` must be a quoted string"))?;
-                ktype = Some(s.to_string());
-            }
-            "release" => {
-                let r = val
-                    .trim()
-                    .parse::<u64>()
-                    .map_err(|_| meta_err(path, "`release` must be a non-negative integer"))?;
-                release = Some(r);
-            }
-            _ => {}
-        }
-    }
-    Ok(Meta {
-        ktype: ktype.ok_or_else(|| meta_err(path, "missing `type`"))?,
-        release: release.ok_or_else(|| meta_err(path, "missing `release`"))?,
-    })
-}
-
-fn meta_err(path: &Path, msg: &str) -> Error {
-    Error::Store(format!("{}: {msg}", path.display()))
 }
 
 /// Reject a kver that would escape the kernels dir; real kvers never contain
