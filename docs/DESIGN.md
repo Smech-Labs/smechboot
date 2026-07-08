@@ -188,24 +188,39 @@ as part of the ESP keep-set mirror.
   `CONFIG_LOCALVERSION` (`6.18.2-stable`, `6.18.2-lts`, `6.18.2-mainline-debug`).
   Module trees and boot entries are keyed by kver; a collision silently clobbers
   another flavor.
-- **initramfs.** The initrd source is a seam (`InitrdProvider`), because
-  boot-manager serves several composition consumers (section 10) and they demand
-  different answers: a *prebuilt* initrd sourced from the `/usr` slice (atomic;
-  reproducible, optionally a per-kernel x per-target-hardware matrix), or
-  *host-generated* on the system (FHS, package-based) by reading the cached
-  `/lib/modules/<kver>` -- so generation works even after `/usr` is reaped.
-  boot-manager owns host
-  generation -- it is the single entrance point, invoked by the install-time
-  `boot-manager update` trigger, never a per-package generator step. dracut is
-  excluded permanently; the generator engine is pluggable (systemd-in-initrd a
-  candidate) and the choice is deferred -- see section 9. Host-generated initrds
-  are cached in writable `/var`, keyed by a hash of their inputs (kver, engine,
-  config, microcode set), so `update` regenerates only on a cache miss and the
-  ESP write stays a cheap byte-copy off the boot-critical path. An initrd is a
-  *derived* artifact: its durability follows module durability (section 1.3), so
-  it needs no store of its own beyond the `/var` cache and the ESP copy. The
-  manager assembles early microcode (`*-ucode.cpio` first) as part of the
-  artifact; `EspWriter` only places bytes.
+- **initramfs.** Whether a kernel needs an initrd -- and who builds it -- is a
+  seam (`InitrdProvider`), because boot-manager serves several composition
+  consumers (section 10) with different answers. Three tiers, chosen per
+  `update` from config:
+  - *none* -- built-in storage + fs drivers reach root directly; the entry
+    carries no `initrd` line. The simple/FHS-minimal case and the fast path.
+  - *host* -- generated on the system by reading the cached
+    `/lib/modules/<kver>` (so generation survives `/usr` being reaped), via a
+    config command template. dracut, mkinitcpio, or any tool drops in;
+    boot-manager stays engine-agnostic. For the traditional FHS/RPM world.
+  - *prebuilt* -- produced at compose time and placed, not generated. This is
+    the atomic/slice consumer: urlinux resolved the signed slice root (erofs
+    `/usr` read-only + overlay for `/etc`,`/var`) to be assembled by
+    **systemd-in-initrd fused into a UKI** (kernel + initrd + cmdline), built by
+    compose-disk; dm-verity is deferred and, when it lands, handled by
+    `systemd-veritysetup` in that same initrd (urlinux PATH-TO-BOOTABLE-VM
+    Q4/Q5, B4). A UKI is one signed `EFI/Linux/*.efi` (BLS Type 2) with no
+    separate initrd file, so this tier is really a UKI-aware `EspWriter` mode,
+    not an `InitrdProvider` output -- the seam change is tracked in section 9. A
+    bespoke *thin* Rust initrd was considered and rejected: it duplicates
+    systemd-in-initrd against the resolved design (no dracut/busybox/Python
+    early userspace).
+
+  boot-manager owns host generation -- the single entrance point, invoked by the
+  install-time `boot-manager update` trigger, never a per-package generator
+  step. Host-generated initrds are cached in writable `/var`, keyed by a hash of
+  their inputs (kver, engine/template, microcode set), so `update` regenerates
+  only on a cache miss and the ESP write stays a cheap byte-copy off the
+  boot-critical path. An initrd is a *derived* artifact: its durability follows
+  module durability (section 1.3), so it needs no store of its own beyond the
+  `/var` cache and the ESP copy. Early microcode (`*-ucode.cpio` first) is
+  bundled by whichever tier produces the artifact (the host template, or the
+  compose-time UKI assembler); `EspWriter` only places bytes.
 - **Install-time trigger.** A package post-transaction step calls
   `boot-manager update` so a freshly installed kernel (rule d) appears in the
   menu immediately, not at the next unrelated invocation.
@@ -234,11 +249,16 @@ streaming copy and N bounds real disk use. Either way the same X cap applies.
 
 ## 9. Open questions
 
-- initrd generator engine: which host-gen engine sits behind `InitrdProvider`
-  (dracut excluded permanently; systemd-in-initrd tempting but unsettled), and
-  what the early userspace is (busybox-style vs static `/sbin/init` vs
-  systemd-in-initrd). Ownership itself is settled: a seam, with boot-manager
-  owning host generation via the `update` trigger (section 7).
+- initrd / root assembly: RESOLVED (2026-07-08). The atomic slice consumer
+  assembles the signed root with systemd-in-initrd shipped as a UKI, built at
+  compose time; dm-verity deferred (urlinux PATH-TO-BOOTABLE-VM Q4/Q5). A
+  bespoke thin initrd is rejected. Host-gen (FHS) is a pluggable command
+  template, engine-agnostic (section 7). Still open, and now the real next
+  mechanism: a UKI-aware `EspWriter` mode (Type 2 `EFI/Linux/*.efi`, no split
+  initrd line), and the compose-disk / boot-manager ownership boundary for
+  per-kernel UKI placement -- compose-disk builds the first image (its B4), and
+  boot-manager should own every subsequent add/reap and rollback, but no repo
+  draws that hand-off yet.
 - default ESP layout per consumer: which of single-FAT vs XBOOTLDR-split is the
   default for each composition consumer, and the resulting cap on X (section 8).
 - Bootloader backends: systemd-boot (UEFI) is settled (section 6.3); GRUB (BIOS
@@ -298,11 +318,15 @@ relationship is tracked in section 9.
   cached `vmlinuz`/`modules` paths). `/usr` is never mutated. Package side: see
   `docs/KERNEL-PACKAGE-CONTRACT.md`.
 - `esp` -- `EspWriter` seam: ensure/remove/set-default ESP entries. A pure byte
-  placer -- `vmlinuz` is handed in as a cache path, the initrd as a resolved
-  artifact.
-- `initrd` -- `InitrdProvider` seam: resolve a ready-to-place initrd for a
-  kernel (prebuilt from the `/usr` slice, or host-generated from the cached
-  modules and `/var`-cached). dracut excluded; engine pluggable.
+  placer -- `vmlinuz` is handed in as a cache path, the initrd as an optional
+  resolved artifact (omitted for the no-initrd tier).
+- `initrd` -- `InitrdProvider` seam: resolve a ready-to-place initrd, or `None`
+  for the no-initrd tier. `InitrdBackend` dispatches the config-chosen tier
+  (none / host / thin); thin is a loud-error placeholder -- the atomic consumer
+  uses a prebuilt UKI instead (section 7), not a bespoke initrd.
+- `host_initrd` -- concrete host tier: run a config command template
+  (dracut/mkinitcpio/any tool) to build into a `/var` inputs-hash cache.
+- `config` -- `/etc/boot-manager.toml` parser driving `update`.
 - `journal` -- `BootJournal` seam: running kver, success markers, report-booted.
 - `var_journal` -- concrete `BootJournal`: success markers as files under
   `/var/lib/boot-manager/booted/`, running kver from

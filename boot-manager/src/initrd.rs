@@ -9,8 +9,9 @@
 //!   and fs drivers, simple or cmdline-assembled root). The entry carries no
 //!   `initrd` line. Fastest boot; the compose-fhs "no initrd whatsoever" case.
 //! - *thin* -- a small Rust-built initrd baking in a configured kmod set from
-//!   the cache's `modules_dir`, for a fixed early job (e.g. verity/overlay
-//!   assembly of a signed slice root).
+//!   the cache's `modules_dir`. Placeholder, not pursued: the atomic slice root
+//!   is assembled by systemd-in-initrd in a prebuilt UKI, not a bespoke initrd
+//!   (see `docs/DESIGN.md` 7 and 9).
 //! - *host* -- shell out to a generic generator (dracut, mkinitcpio, ...) for
 //!   unknown hardware or complex root topologies.
 //!
@@ -79,8 +80,11 @@ pub enum InitrdBackend<G: Generator> {
     None(NoInitrd),
     /// Tier *host*: generate via the configured command template.
     Host(HostInitrd<G>),
-    /// Tier *thin*: a small Rust-built initrd. Not yet implemented; selecting it
+    /// Tier *thin*: a small Rust-built initrd. Placeholder only -- selecting it
     /// fails loudly rather than silently booting without the initrd it promised.
+    /// The atomic slice consumer assembles its root with systemd-in-initrd in a
+    /// prebuilt UKI (see `docs/DESIGN.md` sections 7 and 9), so a bespoke thin
+    /// initrd is not currently pursued; this variant is kept as a seam.
     Thin,
 }
 
