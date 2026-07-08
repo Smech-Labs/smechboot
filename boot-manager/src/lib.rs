@@ -6,6 +6,7 @@
 //! copies the kernels it keeps into its own durable cache and reaps that, never
 //! mutating `/usr`. See `docs/DESIGN.md`.
 
+pub mod config;
 pub mod esp;
 pub mod host_initrd;
 pub mod initrd;
@@ -20,6 +21,7 @@ pub mod usr_source;
 pub mod var_cache;
 pub mod var_journal;
 
+pub use config::{Config, InitrdConfig, InitrdTier};
 pub use host_initrd::{CommandGenerator, Generator, HostInitrd, MemoryGenerator};
 pub use initrd::{InitrdArtifact, InitrdBackend, InitrdProvider, NoInitrd};
 pub use kernel::{Kernel, KernelType};

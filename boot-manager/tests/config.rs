@@ -1,0 +1,84 @@
+//! The `/etc/boot-manager.toml` parser: a full parse, defaults, and the
+//! validation/typo failures that should stop an `update` before it writes.
+
+use boot_manager::config::{Config, InitrdTier};
+
+#[test]
+fn parses_a_full_config() {
+    let text = r#"
+# boot-manager config
+boot_root   = "/efi"
+cmdline     = "root=LABEL=root ro quiet"
+entry_token = "abcd1234"
+timeout     = 8
+extra       = 2
+
+[initrd]
+tier     = "host"
+template  = ["dracut", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]
+"#;
+    let cfg = Config::parse(text).unwrap();
+    assert_eq!(cfg.boot_root.to_str(), Some("/efi"));
+    assert_eq!(cfg.cmdline.as_deref(), Some("root=LABEL=root ro quiet"));
+    assert_eq!(cfg.entry_token.as_deref(), Some("abcd1234"));
+    assert_eq!(cfg.timeout, 8);
+    assert_eq!(cfg.extra, 2);
+    assert_eq!(cfg.initrd.tier, InitrdTier::Host);
+    assert_eq!(cfg.initrd.template.first().map(String::as_str), Some("dracut"));
+    assert_eq!(cfg.initrd.template.last().map(String::as_str), Some("{output}"));
+}
+
+#[test]
+fn empty_config_is_all_defaults() {
+    let cfg = Config::parse("").unwrap();
+    assert_eq!(cfg.boot_root.to_str(), Some("/boot"));
+    assert_eq!(cfg.entry_token, None);
+    assert_eq!(cfg.cmdline, None);
+    assert_eq!(cfg.timeout, 5);
+    assert_eq!(cfg.extra, 3);
+    assert_eq!(cfg.initrd.tier, InitrdTier::None);
+    assert!(cfg.initrd.template.is_empty());
+}
+
+#[test]
+fn a_hash_inside_a_value_is_not_a_comment() {
+    let cfg = Config::parse("cmdline = \"root=LABEL=root ro sysrq_always_enabled=1 nz#ok\"").unwrap();
+    assert_eq!(cfg.cmdline.as_deref(), Some("root=LABEL=root ro sysrq_always_enabled=1 nz#ok"));
+}
+
+#[test]
+fn each_tier_keyword_parses() {
+    for (kw, tier) in [("none", InitrdTier::None), ("host", InitrdTier::Host), ("thin", InitrdTier::Thin)] {
+        // host needs a template to pass validation.
+        let extra = if kw == "host" { "\ntemplate = [\"x\", \"{output}\"]" } else { "" };
+        let cfg = Config::parse(&format!("[initrd]\ntier = \"{kw}\"{extra}")).unwrap();
+        assert_eq!(cfg.initrd.tier, tier);
+    }
+}
+
+#[test]
+fn host_tier_without_template_is_rejected() {
+    let err = Config::parse("[initrd]\ntier = \"host\"").unwrap_err();
+    assert!(err.contains("template"), "{err}");
+}
+
+#[test]
+fn unknown_keys_and_sections_are_rejected() {
+    assert!(Config::parse("bogus = \"x\"").is_err());
+    assert!(Config::parse("[nope]\nx = 1").is_err());
+    assert!(Config::parse("[initrd]\nbogus = \"x\"").is_err());
+}
+
+#[test]
+fn malformed_lines_and_values_are_rejected() {
+    assert!(Config::parse("boot_root /boot").is_err(), "missing =");
+    assert!(Config::parse("timeout = five").is_err(), "non-integer");
+    assert!(Config::parse("boot_root = /boot").is_err(), "unquoted string");
+    assert!(Config::parse("[initrd]\ntier = \"fancy\"").is_err(), "bad tier");
+    assert!(Config::parse("[initrd]\ntemplate = \"notarray\"").is_err(), "template not array");
+}
+
+#[test]
+fn empty_boot_root_is_rejected() {
+    assert!(Config::parse("boot_root = \"\"").is_err());
+}

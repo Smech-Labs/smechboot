@@ -1,0 +1,149 @@
+//! `update` configuration, parsed from `/etc/boot-manager.toml`.
+//!
+//! The package trigger runs `boot-manager update` with no arguments, so every
+//! knob comes from this file. It is a small TOML subset parsed by hand (no
+//! `toml` dependency, matching [`crate::meta`]): top-level `key = value` lines,
+//! one `[initrd]` section, `#` full-line comments, and blank lines. Values are
+//! quoted strings, bare integers, or a single-line array of quoted strings.
+//! Unknown keys and sections are errors -- a typo in boot config should fail
+//! loudly, not silently drop a setting.
+//!
+//! ```toml
+//! boot_root   = "/boot"
+//! cmdline     = "root=LABEL=root ro"   # optional; else /etc/kernel/cmdline
+//! entry_token = "abcd..."              # optional; else /etc/machine-id
+//! timeout     = 5
+//! extra       = 3
+//!
+//! [initrd]
+//! tier     = "host"                    # none | host | thin
+//! template = ["dracut", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]
+//! ```
+
+use std::path::PathBuf;
+
+/// Which initrd tier `update` drives (see [`crate::initrd::InitrdBackend`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitrdTier {
+    None,
+    Host,
+    Thin,
+}
+
+#[derive(Debug, Clone)]
+pub struct InitrdConfig {
+    pub tier: InitrdTier,
+    /// Host-tier command template; `{kver}`/`{modules_dir}`/`{output}` are
+    /// substituted per kernel. Ignored by the other tiers.
+    pub template: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// `$BOOT`: the FAT ESP mount, or ext4 `/boot` on the XBOOTLDR split.
+    pub boot_root: PathBuf,
+    /// Entry token; `None` means resolve from `/etc/machine-id` at runtime.
+    pub entry_token: Option<String>,
+    /// Kernel command line; `None` means resolve from `/etc/kernel/cmdline`.
+    pub cmdline: Option<String>,
+    /// `loader.conf` menu timeout, seconds.
+    pub timeout: u32,
+    /// Retention X: extra previously-booted kernels to keep per type.
+    pub extra: usize,
+    pub initrd: InitrdConfig,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            boot_root: PathBuf::from("/boot"),
+            entry_token: None,
+            cmdline: None,
+            timeout: 5,
+            extra: 3,
+            initrd: InitrdConfig { tier: InitrdTier::None, template: Vec::new() },
+        }
+    }
+}
+
+impl Config {
+    /// Parse the config text. Absent keys keep their [`Default`] value.
+    pub fn parse(text: &str) -> Result<Config, String> {
+        let mut cfg = Config::default();
+        let mut in_initrd = false; // false = top-level section
+
+        for (i, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            let n = i + 1;
+            // Only full-line comments, so a `#` inside a value (e.g. a cmdline)
+            // is never mistaken for one.
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                match inner.trim() {
+                    "initrd" => in_initrd = true,
+                    other => return Err(format!("line {n}: unknown section [{other}]")),
+                }
+                continue;
+            }
+            let (key, val) = line
+                .split_once('=')
+                .ok_or_else(|| format!("line {n}: expected `key = value`, got {line:?}"))?;
+            let (key, val) = (key.trim(), val.trim());
+            match (in_initrd, key) {
+                (false, "boot_root") => cfg.boot_root = PathBuf::from(unquote(val, n)?),
+                (false, "entry_token") => cfg.entry_token = Some(unquote(val, n)?),
+                (false, "cmdline") => cfg.cmdline = Some(unquote(val, n)?),
+                (false, "timeout") => cfg.timeout = parse_int(val, n)?,
+                (false, "extra") => cfg.extra = parse_int(val, n)?,
+                (true, "tier") => cfg.initrd.tier = parse_tier(&unquote(val, n)?, n)?,
+                (true, "template") => cfg.initrd.template = parse_array(val, n)?,
+                (true, k) => return Err(format!("line {n}: unknown key {k:?} in [initrd]")),
+                (false, k) => return Err(format!("line {n}: unknown key {k:?}")),
+            }
+        }
+
+        if cfg.initrd.tier == InitrdTier::Host && cfg.initrd.template.is_empty() {
+            return Err("initrd tier is \"host\" but [initrd] template is empty".to_string());
+        }
+        if cfg.boot_root.as_os_str().is_empty() {
+            return Err("boot_root must not be empty".to_string());
+        }
+        Ok(cfg)
+    }
+}
+
+fn unquote(val: &str, n: usize) -> Result<String, String> {
+    val.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .map(str::to_string)
+        .ok_or_else(|| format!("line {n}: expected a quoted string, got {val:?}"))
+}
+
+fn parse_int<T: std::str::FromStr>(val: &str, n: usize) -> Result<T, String> {
+    val.parse().map_err(|_| format!("line {n}: expected an integer, got {val:?}"))
+}
+
+fn parse_tier(s: &str, n: usize) -> Result<InitrdTier, String> {
+    match s {
+        "none" => Ok(InitrdTier::None),
+        "host" => Ok(InitrdTier::Host),
+        "thin" => Ok(InitrdTier::Thin),
+        other => Err(format!("line {n}: unknown initrd tier {other:?} (none|host|thin)")),
+    }
+}
+
+/// A single-line array of quoted strings: `["a", "b"]`. No nested arrays and no
+/// commas inside elements -- generator args do not need them.
+fn parse_array(val: &str, n: usize) -> Result<Vec<String>, String> {
+    let inner = val
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or_else(|| format!("line {n}: expected an array [..], got {val:?}"))?
+        .trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    inner.split(',').map(|e| unquote(e.trim(), n)).collect()
+}
