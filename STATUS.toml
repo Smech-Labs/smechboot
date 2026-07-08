@@ -2,20 +2,27 @@ phase = "design"
 api_stable = false
 
 [progress]
-summary = "Scaffolded. Pure keep-set policy core implemented and tested; mechanism (slice store, ESP writer, boot journal) expressed as trait seams, not yet backed by real implementations."
+summary = "Pure keep-set policy core implemented and tested. Model: /usr is a read-only source (RPM or erofs slice); boot-manager copies kept kernels into its own /var cache and reaps that, never /usr. Mechanism is trait seams (KernelSource, KernelCache, EspWriter, InitrdProvider, BootJournal); EspWriter (systemd-boot) and BootJournal (/var) have real backends, plus a report-booted CLI and boot-assessment unit. KernelSource/KernelCache and InitrdProvider still need real backends, then a full update CLI."
 
 [notes]
 done = [
   "policy::compute_keep_set -- per-type keep-set (running/tip/last-good + X-extra), 5 unit tests",
-  "trait seams: SliceStore, EspWriter, BootJournal",
-  "manager::update orchestration (GC refused when running kernel unknown)",
-  "docs/DESIGN.md -- full plan",
+  "trait seams: KernelSource (read-only /usr discovery), KernelCache (durable /var store: import/evict + vmlinuz/modules paths), EspWriter, InitrdProvider, BootJournal",
+  "copy-out model: /usr off-limits read-only source; each kernel a single signed erofs image at /usr/lib/kernels/<kver>.erofs; boot-manager imports it into a /var cache, reaps the cache; works for FHS and atomic alike; hardlink/reflink import on same-fs xfs/btrfs, else single-file copy",
+  "residency promise: boot menu == full-bootability guarantee; every kept kernel materialized (erofs mounted RO lower + writable overlay upper at /lib/modules/<kver>), so late/hotplug AND custom/DKMS modules work; no lazy extract-on-boot",
+  "docs/KERNEL-PACKAGE-CONTRACT.md: normative kernel-package layout -- /usr/lib/kernels/<kver>.{erofs,meta} + optional .devel.erofs (build tree, sibling) + default-<type> symlink; never /boot; package calls `boot-manager update`",
+  "manager::update orchestration: union cached + /usr kernels -> keep-set -> import + materialize kept into cache -> ensure ESP -> evict reaped from cache; GC refused when running kernel unknown; default seeded/repaired only (systemd-boot default @saved), never clobbering a user pick; 8 tests incl. survives-/usr-reaped + not-reimported + materialize-every-kept",
+  "systemd_boot::SystemdBootEsp -- BLS Type 1 entries + loader.conf + image copy (vmlinuz from cache) + EntryDefault seam (efivarfs/bootctl, in-memory), 4 tests incl. end-to-end Manager pass",
+  "var_journal::VarJournal -- /var success markers + running kver from /proc (or Absent at build time), 5 tests",
+  "boot-manager report-booted CLI + systemd/boot-manager-report-booted.service (post boot-complete.target)",
+  "docs/DESIGN.md -- full plan (copy-out-to-cache model)",
 ]
 next = [
-  "back SliceStore with real signed-erofs content-addressed slices",
-  "EspWriter: systemd-boot/BLS backend",
-  "BootJournal: /var success markers + report-booted CLI + boot-assessment unit",
-  "resolve initramfs ownership and ESP-sizing/XBOOTLDR open questions",
+  "back KernelSource with real /usr/lib/kernels discovery: list <kver>.erofs + read <kver>.meta (type/release) + default-<type> symlink for tips",
+  "back KernelCache with a real /var/lib/boot-manager store: import (hardlink/reflink same-fs xfs/btrfs, else copy) + materialize (erofs RO mount + writable overlay upper) + evict; serve /lib/modules + vmlinuz from the mount",
+  "InitrdProvider backends: prebuilt (from /usr slice) + host-gen (engine TBD, dracut excluded) reading the materialized modules, /var inputs-hash cache",
+  "full update CLI subcommand wiring all seams + package post-transaction trigger",
+  "resolve open questions: initrd generator engine, ESP/cache sizing, FHS dnf installonly_limit coordination, runtime /lib/modules mount unit/generator plumbing, compose-time (mountless) materialization",
 ]
 
 [blockers]

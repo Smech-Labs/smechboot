@@ -12,3 +12,6 @@ name = "boot_manager"
 path = "src/lib.rs"
 
 [dependencies]
+
+[dev-dependencies]
+tempfile = "3"

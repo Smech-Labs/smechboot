@@ -25,8 +25,8 @@ Full design: [docs/DESIGN.md](docs/DESIGN.md).
 ## Layout
 
 ```
-crates/boot-manager/   library: policy core + mechanism seams
-docs/DESIGN.md         the plan
+boot-manager/   library: policy core + mechanism seams
+docs/DESIGN.md   the plan
 ```
 
 ## Build

@@ -1,0 +1,361 @@
+//! Manager wiring over in-memory fakes: proves the seams are driven correctly
+//! by an `update` pass, independent of any real source/cache/ESP/initrd
+//! mechanism. In particular it exercises the copy-out model: kept kernels are
+//! imported from the read-only source into the durable cache, and reaping hits
+//! the cache, never the source (`/usr`).
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use boot_manager::esp::EspWriter;
+use boot_manager::initrd::{InitrdArtifact, InitrdProvider};
+use boot_manager::journal::BootJournal;
+use boot_manager::kernel::Kernel;
+use boot_manager::policy::RetentionConfig;
+use boot_manager::store::{KernelArtifacts, KernelCache, KernelSource};
+use boot_manager::{Error, Manager};
+
+/// Read-only `/usr` discovery.
+struct FakeSource {
+    kernels: Vec<Kernel>,
+    tips: BTreeMap<String, String>,
+}
+
+impl KernelSource for FakeSource {
+    fn list(&self) -> Result<Vec<Kernel>, Error> {
+        Ok(self.kernels.clone())
+    }
+    fn tips(&self) -> Result<BTreeMap<String, String>, Error> {
+        Ok(self.tips.clone())
+    }
+    fn artifacts(&self, kver: &str) -> Result<Option<KernelArtifacts>, Error> {
+        if self.kernels.iter().any(|k| k.kver == kver) {
+            Ok(Some(KernelArtifacts {
+                image: PathBuf::from(format!("/usr/lib/kernels/{kver}.erofs")),
+                signature: None,
+                devel: None,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// boot-manager's durable cache, with shared state so the test can inspect what
+/// was imported/evicted after the `Manager` has taken ownership.
+#[derive(Clone, Default)]
+struct FakeCache {
+    held: Rc<RefCell<BTreeMap<String, Kernel>>>,
+    imported: Rc<RefCell<Vec<String>>>,
+    materialized: Rc<RefCell<Vec<String>>>,
+    evicted: Rc<RefCell<Vec<String>>>,
+}
+
+impl KernelCache for FakeCache {
+    fn list(&self) -> Result<Vec<Kernel>, Error> {
+        Ok(self.held.borrow().values().cloned().collect())
+    }
+    fn import(&mut self, kernel: &Kernel, _from: &KernelArtifacts) -> Result<(), Error> {
+        self.held.borrow_mut().insert(kernel.kver.clone(), kernel.clone());
+        self.imported.borrow_mut().push(kernel.kver.clone());
+        Ok(())
+    }
+    fn materialize(&mut self, kver: &str) -> Result<(), Error> {
+        self.materialized.borrow_mut().push(kver.to_string());
+        Ok(())
+    }
+    fn evict(&mut self, kver: &str) -> Result<(), Error> {
+        self.held.borrow_mut().remove(kver);
+        self.evicted.borrow_mut().push(kver.to_string());
+        Ok(())
+    }
+    fn vmlinuz(&self, kver: &str) -> Result<PathBuf, Error> {
+        Ok(PathBuf::from(format!("/var/lib/boot-manager/kernels/{kver}/vmlinuz")))
+    }
+    fn modules_dir(&self, kver: &str) -> Result<PathBuf, Error> {
+        Ok(PathBuf::from(format!("/var/lib/boot-manager/kernels/{kver}/lib/modules/{kver}")))
+    }
+}
+
+/// Records shared with the test so it can inspect the ESP after the `Manager`
+/// has taken ownership of the writer.
+#[derive(Clone, Default)]
+struct FakeEsp {
+    /// kver -> initrd key that was placed for it.
+    placed: Rc<RefCell<BTreeMap<String, String>>>,
+    default: Rc<RefCell<Option<String>>>,
+}
+
+impl EspWriter for FakeEsp {
+    fn ensure(
+        &mut self,
+        kernel: &Kernel,
+        _vmlinuz: &Path,
+        initrd: &InitrdArtifact,
+    ) -> Result<(), Error> {
+        self.placed.borrow_mut().insert(kernel.kver.clone(), initrd.key.clone());
+        Ok(())
+    }
+    fn remove(&mut self, kernel: &Kernel) -> Result<(), Error> {
+        self.placed.borrow_mut().remove(&kernel.kver);
+        Ok(())
+    }
+    fn default_entry(&self) -> Result<Option<String>, Error> {
+        Ok(self.default.borrow().clone())
+    }
+    fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error> {
+        *self.default.borrow_mut() = Some(kernel.kver.clone());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct FakeInitrd;
+
+impl InitrdProvider for FakeInitrd {
+    fn resolve(&mut self, kernel: &Kernel) -> Result<InitrdArtifact, Error> {
+        Ok(InitrdArtifact {
+            path: PathBuf::from(format!("/var/cache/boot-manager/{}.img", kernel.kver)),
+            key: format!("hash-{}", kernel.kver),
+        })
+    }
+}
+
+struct FakeJournal {
+    running: Option<String>,
+    good: BTreeSet<String>,
+}
+
+impl BootJournal for FakeJournal {
+    fn running_kver(&self) -> Result<Option<String>, Error> {
+        Ok(self.running.clone())
+    }
+    fn is_booted_ok(&self, kver: &str) -> Result<bool, Error> {
+        Ok(self.good.contains(kver))
+    }
+    fn report_booted(&mut self, kver: &str) -> Result<(), Error> {
+        self.good.insert(kver.to_string());
+        Ok(())
+    }
+}
+
+fn source() -> FakeSource {
+    FakeSource {
+        kernels: vec![
+            Kernel::new("6.18.2-stable", "stable", 2),
+            Kernel::new("6.18.1-stable", "stable", 1),
+            Kernel::new("6.18.0-stable", "stable", 0),
+        ],
+        tips: [("stable".to_string(), "6.18.2-stable".to_string())].into(),
+    }
+}
+
+#[test]
+fn keeps_tip_plus_extra_and_reaps_the_rest() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+    };
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        FakeEsp::default(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    // tip+last-good (6.18.2) and one extra booted (6.18.1) kept; 6.18.0 reaped.
+    assert!(!report.gc_skipped);
+    assert_eq!(report.reaped, vec!["6.18.0-stable".to_string()]);
+    assert_eq!(report.default.as_deref(), Some("6.18.2-stable"));
+}
+
+#[test]
+fn copies_kept_out_to_cache_and_reaps_only_the_cache() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+    };
+    let cache = FakeCache::default();
+    let mut mgr = Manager::new(
+        source(),
+        cache.clone(),
+        FakeEsp::default(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    mgr.update().unwrap();
+
+    // Kept kernels were imported out of /usr into the cache; the reaped one was
+    // never imported and the cache no longer holds it.
+    let imported: BTreeSet<_> = cache.imported.borrow().iter().cloned().collect();
+    assert_eq!(
+        imported,
+        BTreeSet::from(["6.18.1-stable".to_string(), "6.18.2-stable".to_string()])
+    );
+    assert_eq!(cache.evicted.borrow().as_slice(), ["6.18.0-stable".to_string()]);
+    assert!(!cache.held.borrow().contains_key("6.18.0-stable"));
+
+    // Every kept kernel is made resident -- the menu is a bootability promise,
+    // so modules are materialized, not left lazy.
+    let materialized: BTreeSet<_> = cache.materialized.borrow().iter().cloned().collect();
+    assert_eq!(
+        materialized,
+        BTreeSet::from(["6.18.1-stable".to_string(), "6.18.2-stable".to_string()])
+    );
+}
+
+#[test]
+fn already_cached_kernel_is_not_reimported() {
+    // The cache already durably holds the tip; a fresh `update` must not import
+    // it again (idempotence -- a unique kver pins the bytes).
+    let cache = FakeCache::default();
+    cache.held.borrow_mut().insert(
+        "6.18.2-stable".to_string(),
+        Kernel::new("6.18.2-stable", "stable", 2),
+    );
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string()].into(),
+    };
+    let mut mgr = Manager::new(
+        source(),
+        cache.clone(),
+        FakeEsp::default(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    mgr.update().unwrap();
+
+    assert!(!cache.imported.borrow().contains(&"6.18.2-stable".to_string()));
+}
+
+#[test]
+fn kept_kernel_survives_usr_being_reaped() {
+    // /usr no longer has the kernel (an upgrade reaped it), but the cache does.
+    // It must still be kept and placed, proving durability lives in the cache.
+    let empty_source = FakeSource { kernels: vec![], tips: BTreeMap::new() };
+    let cache = FakeCache::default();
+    cache.held.borrow_mut().insert(
+        "6.18.2-stable".to_string(),
+        Kernel::new("6.18.2-stable", "stable", 2),
+    );
+    let esp = FakeEsp::default();
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string()].into(),
+    };
+    let mut mgr = Manager::new(
+        empty_source,
+        cache.clone(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.kept, vec!["6.18.2-stable".to_string()]);
+    assert!(report.reaped.is_empty());
+    assert!(esp.placed.borrow().contains_key("6.18.2-stable"));
+    // No re-import needed -- it was already cached.
+    assert!(cache.imported.borrow().is_empty());
+}
+
+#[test]
+fn esp_is_placed_with_the_resolved_artifact_key() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string()].into(),
+    };
+    let esp = FakeEsp::default();
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    mgr.update().unwrap();
+
+    // The ESP got exactly the key the provider resolved for that kver -- proving
+    // the manager sources the initrd from the provider, not the ESP.
+    let placed = esp.placed.borrow();
+    assert_eq!(placed.get("6.18.2-stable").map(String::as_str), Some("hash-6.18.2-stable"));
+    // A reaped kernel was never placed.
+    assert!(!placed.contains_key("6.18.0-stable"));
+}
+
+#[test]
+fn saved_user_pick_is_preserved_when_still_kept() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+    };
+    let esp = FakeEsp::default();
+    // User previously selected the non-tip 6.18.1 at the menu (@saved).
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    // 6.18.1 is still in the keep-set, so the pick is honored, not reset to tip.
+    assert_eq!(report.default.as_deref(), Some("6.18.1-stable"));
+    assert_eq!(esp.default.borrow().as_deref(), Some("6.18.1-stable"));
+}
+
+#[test]
+fn dangling_saved_default_is_repaired_to_tip() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string()].into(),
+    };
+    let esp = FakeEsp::default();
+    // Saved pick points at 6.18.0, which extra=0 will reap -> repair to tip.
+    *esp.default.borrow_mut() = Some("6.18.0-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.default.as_deref(), Some("6.18.2-stable"));
+    assert_eq!(esp.default.borrow().as_deref(), Some("6.18.2-stable"));
+}
+
+#[test]
+fn unknown_running_kernel_skips_reaping_but_still_ensures_keepset() {
+    let journal = FakeJournal { running: None, good: BTreeSet::new() };
+    let esp = FakeEsp::default();
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert!(report.gc_skipped);
+    assert!(report.reaped.is_empty());
+    // Tip is still ensured even though GC was refused.
+    assert!(esp.placed.borrow().contains_key("6.18.2-stable"));
+}

@@ -76,43 +76,70 @@ Two native shapes exist, each missing a property we want:
 We want CBM's selectability with atomic immutability. Neither off-the-shelf
 model delivers both.
 
-## 4. Chosen model: kernels as first-class immutable slices
+## 4. Chosen model: `/usr` is a read-only source; boot-manager owns a cache
 
-Each `(type, version)` kernel is its own signed erofs **kernel slice**, carrying
-`vmlinuz`, `System.map`, config, and the entire `/lib/modules/<kver>` tree,
-content-addressed in the same payload store as everything else. Then:
+`/usr` -- whether populated by RPM packages (FHS) or by a signed erofs `/usr`
+slice (atomic) -- is a read-only **source** whose lifetime belongs to the
+package/slice upgrade mechanism, not to boot-manager. An upgrade reaps `/usr`,
+taking the old kernel's `vmlinuz` and `/lib/modules/<kver>` with it. boot-manager
+therefore cannot anchor durability to `/usr` in either composition, must never
+write or delete under `/usr`, and never calls the package manager.
 
-- Installing a kernel references a slice. Atomic. No live tree is mutated.
-- The manager owns the *set of active references and boot entries*, not file
-  mutation. Modules live immutably inside the slice; the manager alone decides
-  which slices stay referenced. This is how "the boot manager owns
-  `/lib/modules/<kver>`" is satisfied -- as custody, not as `rm -rf`.
-- GC unreferences a slice; backing bytes are reclaimed when no reference
-  remains. Whole-artifact, never an in-place edit.
-- Retention (a)-(e) plus X becomes a pure reference-retention policy over kernel
-  slices -- computed exactly like CBM's per-type keep-set, emitting keep/drop
-  decisions instead of `unlink`.
+Instead, boot-manager copies the kernels it keeps OUT of `/usr` into its own
+durable **cache** under `/var/lib/boot-manager`, reaps THAT cache per the
+keep-set, and serves both the ESP and runtime `/lib/modules/<kver>` from it. The
+cache -- not `/usr` -- is the single system of record, identical for FHS and
+atomic. Each kernel is delivered as a single signed **erofs image**
+(`/usr/lib/kernels/<kver>.erofs`, carrying vmlinuz + the depmod'd
+`/lib/modules/<kver>` + config + System.map), with an optional sibling
+`<kver>.devel.erofs` build tree -- the full layout is the kernel package contract,
+`docs/KERNEL-PACKAGE-CONTRACT.md`. Then:
+
+- Keeping a kernel imports its image into the cache. Idempotent: a unique kver
+  pins the bytes, so a re-import is a no-op. One streaming file (not an exploded
+  tree) is what makes the copy cheap; on a same-filesystem XFS/btrfs the import
+  hardlinks/reflinks, otherwise (other filesystems, atomic's read-only erofs
+  `/usr`, cross-filesystem) it byte-copies the single image.
+- The manager owns the *cache contents and boot entries*. GC evicts from the
+  cache, never from `/usr`. This is how "the boot manager owns
+  `/lib/modules/<kver>`" is satisfied -- as custody of a copy, not as `rm -rf` of
+  the source.
+- Retention (a)-(e) plus X is computed over the union of cached kernels and the
+  kernels currently in `/usr`, exactly like CBM's per-type keep-set, emitting
+  keep/evict decisions. A kept kernel whose `/usr` source has since been reaped
+  survives because the cache still holds it.
+- The boot menu is a **promise of full bootability**, not an offer: every kept
+  kernel is *materialized* (modules resident), not just the running one. There is
+  no lazy/just-in-time extraction that could fail at boot. (Modules are not
+  optional -- section 1.3.)
 - Kernels are decoupled from the `/usr` deployment, so multi-flavor
   boot-what-you-choose survives without combinatorial deployments.
 
-Two things do not change from CBM and should not:
+This rejects CBM's model, where the only copy lives in `/usr` and is `rm -rf`d
+there. Two consequences follow:
 
-- The ESP still gets plain FAT `vmlinuz` + `initrd` copies and bootloader
-  entries (firmware cannot read erofs). The manager sources them from the kernel
-  slice. The ESP is the one mutable, non-slice surface.
-- The running kernel loads modules from the read-only active slice, which is a
-  mount, not a write.
+- The ESP still gets plain FAT `vmlinuz` + `initrd` copies and bootloader entries
+  (firmware cannot read erofs). The manager reads `vmlinuz` out of the cached
+  image, not from `/usr`. The ESP is the one mutable surface besides the cache.
+- Materializing a kernel mounts its cached erofs read-only and assembles
+  `/lib/modules/<kver>` as an **overlay**: the signed image as the lower layer,
+  plus a writable per-kernel upper in the cache. Base modules stay signed and
+  immutable; out-of-tree/DKMS modules build into the writable upper and `depmod`
+  copies up. Late and hotplug loads work, custom modules work, and both survive
+  `/usr` being reaped. No decompress-to-disk and no second copy of the base set.
 
 ## 5. Stores and ownership
 
 | Store | Medium | Owner | Lifecycle |
 |---|---|---|---|
-| Kernel slice (`vmlinuz` + `/lib/modules/<kver>` + config + System.map) | signed erofs, content-addressed | boot-manager (references) | referenced on install, dropped on GC |
-| ESP entries (`vmlinuz` + `initrd` + loader entry) | FAT ESP | boot-manager | mirrors the keep-set; rewritten only on change |
+| Kernel source (`<kver>.erofs` image + `.meta`, optional `.devel.erofs`) | `/usr/lib/kernels` -- RPM files (FHS) or signed erofs `/usr` slice (atomic) | package/slice upgrade mechanism | appears on install, reaped on upgrade -- read-only to boot-manager |
+| Kernel cache (copied-out `<kver>.erofs` + writable module overlay upper) | writable `/var/lib/boot-manager` | boot-manager | imported + materialized when kept, evicted on GC |
+| ESP entries (`vmlinuz` + `initrd` + BLS Type 1 entry + `loader.conf`) | FAT ESP (or ext4 `/boot` on split) | boot-manager | mirrors the keep-set; rewritten only on change |
+| Initrd cache (host-gen path) | writable `/var`, keyed by inputs-hash | boot-manager | regenerated on cache miss during `update`; derived from the cached `/lib/modules/<kver>` |
 | Boot journal (success markers, running kver) | writable `/var` | boot-manager | append on `report-booted`, read on `update` |
 
-Nothing the package manager does erases a kept kernel's modules, because the
-package manager never owns the durable copy -- the slice does.
+Nothing the package manager or a slice upgrade does erases a kept kernel's
+modules, because the durable copy lives in boot-manager's cache, never in `/usr`.
 
 ## 6. Keep-set algorithm
 
@@ -144,62 +171,152 @@ marker is written only after a boot-assessment signal fires (e.g. systemd
 new tip for the first time cannot evict the prior known-good until the new one
 has proven itself.
 
+### 6.3 Default selection
+
+systemd-boot is the UEFI bootloader. Each kept kernel is a BLS Type 1 entry
+carrying a `sort-key` (so menu order is policy-controlled, not filename order),
+and `loader.conf` uses `default @saved`, so a user's interactive menu pick
+persists in firmware (`LoaderEntryDefault`). The manager therefore does *not*
+force the default each pass: it only seeds the saved default with the running
+type's tip when it is unset, or repairs it when the saved entry has been reaped.
+A still-valid user choice is never overwritten. boot-manager owns `loader.conf`
+as part of the ESP keep-set mirror.
+
 ## 7. Hard constraints on kernel packages
 
 - **Unique `uname -r` per type.** Each flavor bakes a distinct
   `CONFIG_LOCALVERSION` (`6.18.2-stable`, `6.18.2-lts`, `6.18.2-mainline-debug`).
   Module trees and boot entries are keyed by kver; a collision silently clobbers
   another flavor.
-- **initramfs.** Either a generic initrd ships inside the kernel slice (CBM's
-  default, simplest and most reproducible) or it is generated host-side at sync
-  time. The manager copies/orders it onto the ESP, including early microcode
-  (`*-ucode.cpio` first). Open question -- see section 9.
+- **initramfs.** The initrd source is a seam (`InitrdProvider`), because
+  boot-manager serves several composition consumers (section 10) and they demand
+  different answers: a *prebuilt* initrd sourced from the `/usr` slice (atomic;
+  reproducible, optionally a per-kernel x per-target-hardware matrix), or
+  *host-generated* on the system (FHS, package-based) by reading the cached
+  `/lib/modules/<kver>` -- so generation works even after `/usr` is reaped.
+  boot-manager owns host
+  generation -- it is the single entrance point, invoked by the install-time
+  `boot-manager update` trigger, never a per-package generator step. dracut is
+  excluded permanently; the generator engine is pluggable (systemd-in-initrd a
+  candidate) and the choice is deferred -- see section 9. Host-generated initrds
+  are cached in writable `/var`, keyed by a hash of their inputs (kver, engine,
+  config, microcode set), so `update` regenerates only on a cache miss and the
+  ESP write stays a cheap byte-copy off the boot-critical path. An initrd is a
+  *derived* artifact: its durability follows module durability (section 1.3), so
+  it needs no store of its own beyond the `/var` cache and the ESP copy. The
+  manager assembles early microcode (`*-ucode.cpio` first) as part of the
+  artifact; `EspWriter` only places bytes.
 - **Install-time trigger.** A package post-transaction step calls
   `boot-manager update` so a freshly installed kernel (rule d) appears in the
   menu immediately, not at the next unrelated invocation.
 
-## 8. ESP sizing
+## 8. ESP and cache sizing
 
 N kernels times (`vmlinuz` + initrd, the latter often tens of MB) on a FAT ESP
-adds up. Either size the ESP for the maximum N up front, or split: keep
-`vmlinuz`/initrd on an ext4 `/boot` (XBOOTLDR, BLS Type 1) and only the loader
-stub on the ESP. Decide before X's upper bound is exposed in config.
+adds up, and initrd size varies widely by provider: host-tuned initrds are
+small, generic prebuilt ones large, a per-target matrix ships only the matching
+(tuned-size) cell. The range is too wide to fix once, so layout is per-consumer
+config, not a global constant: either a single FAT ESP sized for the maximum N,
+or an ESP + ext4 `/boot` split (XBOOTLDR, BLS Type 1) with only the loader stub
+on FAT for headroom. The split adds no new ownership surface -- `/boot` is a
+keep-set mirror with the same lifecycle as the ESP entries (section 5), the
+durable copy still living in the `/var` cache. The chosen layout caps X; expose
+X's upper bound accordingly, per consumer.
+
+The `/var` cache holds N per-kernel erofs images (each carrying a full
+`/lib/modules/<kver>`), so it dwarfs the ESP and must live on roomy writable
+storage, never on FAT. Because each kernel is one image mounted read-only (not an
+extracted tree), residency for every kept kernel costs only the image plus a
+small writable overlay upper, not a second copy of the base modules. On a
+same-filesystem XFS/btrfs the import is a hardlink/reflink, so cache cost is near
+zero until the source is reaped; on other filesystems (and atomic) it is a single
+streaming copy and N bounds real disk use. Either way the same X cap applies.
 
 ## 9. Open questions
 
-- initramfs ownership: generic-in-slice vs host-generated. Generic is
-  reproducible and simple but larger and less tuned; host-generated is the
-  inverse and reintroduces a non-deterministic step.
-- ESP layout: single FAT ESP vs ESP + XBOOTLDR split, and the resulting cap on
-  X.
-- Slice mount strategy for `/lib/modules`: per-kernel mount vs a merged view
-  across active kernel slices, and how the running deployment composes it.
-- Bootloader backends: systemd-boot (UEFI) first; GRUB (BIOS legacy) parity
-  later. BLS entries as the common output.
-- Default-selection policy on a mixed-type system: follow running type's tip
-  (current sketch) vs a global newest vs an explicit user pin.
-- Reference/GC interaction with the host distribution's wider deployment GC, so
-  the two reapers do not fight.
+- initrd generator engine: which host-gen engine sits behind `InitrdProvider`
+  (dracut excluded permanently; systemd-in-initrd tempting but unsettled), and
+  what the early userspace is (busybox-style vs static `/sbin/init` vs
+  systemd-in-initrd). Ownership itself is settled: a seam, with boot-manager
+  owning host generation via the `update` trigger (section 7).
+- default ESP layout per consumer: which of single-FAT vs XBOOTLDR-split is the
+  default for each composition consumer, and the resulting cap on X (section 8).
+- Bootloader backends: systemd-boot (UEFI) is settled (section 6.3); GRUB (BIOS
+  legacy) parity later. BLS Type 1 entries are the common output, so the GRUB
+  backend reuses them.
+- FHS reaper coordination: on a stock RPM system dnf already reaps kernels via
+  `installonly_limit`, so boot-manager's keep-set and dnf's limit are two reapers
+  over the same set. They must not fight (section 10).
+- Runtime mount plumbing for `/lib/modules/<kver>`: how the erofs+overlay mount
+  (section 4) is established and ordered -- a systemd `.mount`/generator per kept
+  kernel, ordered after `var.mount` and before anything needing late modules, and
+  how it composes for the running kernel specifically. (The model -- read-only
+  erofs lower + writable overlay upper, owned by the cache -- is settled, section
+  4; only the unit/generator plumbing is open.)
+- Compose-time materialization: at a build-time `update` (running kernel absent),
+  loop-mounting may be unavailable, so reading `vmlinuz` out of an image may need
+  an unprivileged erofs extractor rather than a mount. Backend detail behind the
+  `KernelCache` seam.
 
 ## 10. Relationship to the host distribution
 
-This workspace is standalone but is shaped to drop into an atomic, slice-based
-distribution:
+boot-manager is one shared mechanism for a distribution composed in more than
+one way -- FHS (the lowest common denominator, package-based, like normal RPM),
+slice-based / atomic, and potentially others to follow. The `policy` core is
+identical for all of them; only the mechanism behind the seams (`KernelSource`,
+`KernelCache`, `EspWriter`, `BootJournal`, `InitrdProvider`) varies per consumer.
+Nothing in policy is atomic-specific. The copy-out-to-cache model (section 4) is
+what makes one mechanism serve every consumer: in all of them `/usr` is the
+read-only source and boot-manager's `/var` cache is the durable store. Only the
+`KernelSource` backend differs -- FHS scans `/usr/lib/modules` + `/usr/lib/kernel`,
+atomic enumerates the active deployment's kernel slices.
 
-- The kernel slice is the same immutable, signed, content-addressed erofs
-  artifact that the distribution's composition layer already produces; the
-  payload store is the same content-addressed store.
+- The atomic source is the same immutable, signed, content-addressed erofs `/usr`
+  the composition layer already produces; on a same-fs XFS/btrfs the `KernelCache`
+  import reflinks from it, so "copy out" is near-free until `/usr` is reaped.
 - compose-disk-style image building is just the manager's first `update` pass:
-  same keep-set, same ESP write, run at build time instead of on a live system.
+  same keep-set, same import + ESP write, run at build time instead of on a live
+  system.
+
+**FHS reaper coordination.** On a stock RPM system dnf already reaps kernels via
+`installonly_limit`, so without coordination dnf and boot-manager are two reapers
+over the same kernels. The intended resolution: boot-manager owns retention (its
+per-type keep-set is richer than dnf's flat count), but never deletes behind the
+package DB -- it reaps only its own cache, and `/usr` kernel removal stays dnf's
+job. dnf's `installonly_limit` is configured high enough not to evict a kernel
+boot-manager still wants in `/usr` before it has been imported. boot-manager never
+calls the package manager (section 4). Settling the exact `installonly_limit`
+relationship is tracked in section 9.
 
 ## 11. Module layout in this crate
 
 - `policy` -- pure keep-set computation. The valuable, fully testable core.
 - `kernel` -- kernel identity (`kver`, type, release, booted flag).
-- `store` -- `SliceStore` seam: list/tips/reference/unreference kernel slices.
-- `esp` -- `EspWriter` seam: ensure/remove/set-default ESP entries.
+- `store` -- two seams: `KernelSource` (read-only `/usr/lib/kernels` discovery:
+  list/tips/artifacts) and `KernelCache` (boot-manager's durable `/var` store:
+  import the erofs image, materialize it as an erofs+overlay mount, evict, plus
+  cached `vmlinuz`/`modules` paths). `/usr` is never mutated. Package side: see
+  `docs/KERNEL-PACKAGE-CONTRACT.md`.
+- `esp` -- `EspWriter` seam: ensure/remove/set-default ESP entries. A pure byte
+  placer -- `vmlinuz` is handed in as a cache path, the initrd as a resolved
+  artifact.
+- `initrd` -- `InitrdProvider` seam: resolve a ready-to-place initrd for a
+  kernel (prebuilt from the `/usr` slice, or host-generated from the cached
+  modules and `/var`-cached). dracut excluded; engine pluggable.
 - `journal` -- `BootJournal` seam: running kver, success markers, report-booted.
-- `manager` -- orchestration: wire the seams to the keep-set and run a pass.
+- `var_journal` -- concrete `BootJournal`: success markers as files under
+  `/var/lib/boot-manager/booted/`, running kver from
+  `/proc/sys/kernel/osrelease` (or `Absent` at build time). Driven by the
+  `boot-manager report-booted` CLI from a post-`boot-complete.target` unit
+  (`systemd/boot-manager-report-booted.service`).
+- `systemd_boot` -- concrete `EspWriter`: rolls BLS Type 1 entries +
+  `loader.conf` onto `$BOOT`, copies `vmlinuz`/`initrd` from the cache, and
+  reads/writes the saved default behind an `EntryDefault` seam (efivarfs +
+  `bootctl` for real, in-memory for tests).
+- `manager` -- orchestration: union cached + `/usr` kernels, compute the
+  keep-set, import + materialize kept kernels in the cache, write the ESP, then
+  evict reaped kernels from the cache.
 
-The seams are traits so the mechanism can be backed by real slices, by the host
-distribution's stores, or by in-memory fakes in tests, without touching policy.
+The seams are traits so the mechanism can be backed by a real `/usr` source +
+`/var` cache, by the host distribution's stores, or by in-memory fakes in tests,
+without touching policy.

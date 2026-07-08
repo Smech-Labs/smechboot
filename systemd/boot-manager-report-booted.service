@@ -1,0 +1,17 @@
+[Unit]
+Description=Record the running kernel as successfully booted
+Documentation=https://foo-projects.org/boot-manager
+# boot-complete.target is reached only once the boot has been assessed good
+# (systemd's boot-assessment / boot-counting). Ordering and binding after it is
+# what makes the success marker mean "good", not merely "selected" -- this gates
+# demotion of the prior known-good kernel (DESIGN.md 6.2).
+After=boot-complete.target
+Requires=boot-complete.target
+ConditionPathExists=/proc/sys/kernel/osrelease
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/boot-manager report-booted
+
+[Install]
+WantedBy=boot-complete.target

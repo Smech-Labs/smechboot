@@ -1,0 +1,40 @@
+//! ESP seam.
+//!
+//! Firmware cannot read erofs, so each kept kernel still needs plain
+//! `vmlinuz`/`initrd` copies and a bootloader entry on the FAT ESP (or an ext4
+//! `/boot` on the XBOOTLDR split). Both inputs are handed in already resolved --
+//! `vmlinuz` as a path into boot-manager's cache, the initrd as a resolved
+//! artifact -- so this is a pure byte placer: it never reads `/usr` and never
+//! generates an initrd. Mirrors clr-boot-manager's copy-to-ESP step.
+
+use std::path::Path;
+
+use crate::initrd::InitrdArtifact;
+use crate::kernel::Kernel;
+use crate::Error;
+
+pub trait EspWriter {
+    /// Ensure the ESP has a `vmlinuz`/`initrd` copy and a boot entry for this
+    /// kernel: `vmlinuz` copied from the cache path, `initrd` placed from the
+    /// already-resolved artifact. Idempotent; only writes on change.
+    fn ensure(
+        &mut self,
+        kernel: &Kernel,
+        vmlinuz: &Path,
+        initrd: &InitrdArtifact,
+    ) -> Result<(), Error>;
+
+    /// Remove the ESP copy and boot entry for this kernel.
+    fn remove(&mut self, kernel: &Kernel) -> Result<(), Error>;
+
+    /// The kver of the current saved default entry (systemd-boot
+    /// `default @saved` / `LoaderEntryDefault`), or None if unset. Lets the
+    /// manager honor a user's interactive menu pick instead of overwriting it.
+    fn default_entry(&self) -> Result<Option<String>, Error>;
+
+    /// Set the saved default boot entry. Under `default @saved` this seeds the
+    /// value systemd-boot remembers; a later interactive pick overwrites it.
+    /// The manager calls this only to seed an unset default or repair a
+    /// dangling one -- never to clobber a still-valid user choice.
+    fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error>;
+}

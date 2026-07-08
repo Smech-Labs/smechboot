@@ -1,19 +1,29 @@
 //! boot-manager: kernel and boot-entry custody for atomic, slice-based systems.
 //!
 //! The policy brain (which kernels to keep) is pure and lives in [`policy`].
-//! The mechanism (how kernels are stored, synced to the ESP, and tracked across
-//! boots) is expressed as trait seams so it can be backed by immutable signed
-//! slices rather than by mutating a live `/usr`. See `docs/DESIGN.md`.
+//! The mechanism (how kernels are cached, synced to the ESP, and tracked across
+//! boots) is expressed as trait seams. `/usr` is a read-only source; boot-manager
+//! copies the kernels it keeps into its own durable cache and reaps that, never
+//! mutating `/usr`. See `docs/DESIGN.md`.
 
 pub mod esp;
+pub mod initrd;
 pub mod journal;
 pub mod kernel;
 pub mod manager;
 pub mod policy;
 pub mod store;
+pub mod systemd_boot;
+pub mod usr_source;
+pub mod var_journal;
 
+pub use initrd::{InitrdArtifact, InitrdProvider};
 pub use kernel::{Kernel, KernelType};
 pub use manager::{Manager, UpdateReport};
+pub use store::{KernelArtifacts, KernelCache, KernelSource};
+pub use systemd_boot::{EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp};
+pub use usr_source::UsrKernelSource;
+pub use var_journal::{RunningSource, VarJournal};
 pub use policy::{compute_keep_set, Keep, KeepDecision, KeepReason, RetentionConfig};
 
 #[derive(Debug)]
@@ -22,6 +32,7 @@ pub enum Error {
     RunningKernelUnknown,
     Store(String),
     Esp(String),
+    Initrd(String),
     Journal(String),
 }
 
@@ -29,8 +40,9 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::RunningKernelUnknown => write!(f, "running kernel unknown; refusing GC"),
-            Error::Store(m) => write!(f, "slice store: {m}"),
+            Error::Store(m) => write!(f, "store: {m}"),
             Error::Esp(m) => write!(f, "esp: {m}"),
+            Error::Initrd(m) => write!(f, "initrd: {m}"),
             Error::Journal(m) => write!(f, "boot journal: {m}"),
         }
     }
