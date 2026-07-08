@@ -21,6 +21,7 @@
 //! follows module durability -- so it needs no store of its own beyond that
 //! cache and the ESP copy.
 
+use crate::host_initrd::{Generator, HostInitrd};
 use crate::kernel::Kernel;
 use crate::Error;
 use std::path::{Path, PathBuf};
@@ -66,5 +67,35 @@ impl InitrdProvider for NoInitrd {
         _modules_dir: &Path,
     ) -> Result<Option<InitrdArtifact>, Error> {
         Ok(None)
+    }
+}
+
+/// The initrd tier `update` selects from config, dispatching to the matching
+/// backend at runtime -- so `Manager` stays monomorphic over one provider type
+/// with no `dyn`. Generic over the host generator `G` (production wires
+/// [`crate::host_initrd::CommandGenerator`]; tests wire a fake).
+pub enum InitrdBackend<G: Generator> {
+    /// Tier *none*: boot without an initrd.
+    None(NoInitrd),
+    /// Tier *host*: generate via the configured command template.
+    Host(HostInitrd<G>),
+    /// Tier *thin*: a small Rust-built initrd. Not yet implemented; selecting it
+    /// fails loudly rather than silently booting without the initrd it promised.
+    Thin,
+}
+
+impl<G: Generator> InitrdProvider for InitrdBackend<G> {
+    fn resolve(
+        &mut self,
+        kernel: &Kernel,
+        modules_dir: &Path,
+    ) -> Result<Option<InitrdArtifact>, Error> {
+        match self {
+            InitrdBackend::None(p) => p.resolve(kernel, modules_dir),
+            InitrdBackend::Host(p) => p.resolve(kernel, modules_dir),
+            InitrdBackend::Thin => {
+                Err(Error::Initrd("thin initrd tier is configured but not yet implemented".into()))
+            }
+        }
     }
 }

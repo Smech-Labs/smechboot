@@ -21,7 +21,7 @@ pub mod var_cache;
 pub mod var_journal;
 
 pub use host_initrd::{CommandGenerator, Generator, HostInitrd, MemoryGenerator};
-pub use initrd::{InitrdArtifact, InitrdProvider, NoInitrd};
+pub use initrd::{InitrdArtifact, InitrdBackend, InitrdProvider, NoInitrd};
 pub use kernel::{Kernel, KernelType};
 pub use manager::{Manager, UpdateReport};
 pub use store::{KernelArtifacts, KernelCache, KernelSource};
