@@ -23,7 +23,7 @@
 
 use crate::kernel::Kernel;
 use crate::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A ready-to-place initrd: bytes with early microcode (`*-ucode.cpio`) already
 /// prepended. [`crate::esp::EspWriter`] copies these bytes onto the ESP; it
@@ -44,10 +44,14 @@ pub trait InitrdProvider {
     /// omits the `initrd` line entirely.
     ///
     /// Generating backends build into the `/var` cache on a miss; the method
-    /// takes `&mut self` because that write is a mutation. The kernel's
-    /// `/lib/modules/<kver>` is assumed already referenced (mounted) by the
-    /// caller before this runs.
-    fn resolve(&mut self, kernel: &Kernel) -> Result<Option<InitrdArtifact>, Error>;
+    /// takes `&mut self` because that write is a mutation. `modules_dir` is the
+    /// kernel's already-materialized `/lib/modules/<kver>` (the cache's overlay
+    /// mount) -- generators read modules from there; tier *none* ignores it.
+    fn resolve(
+        &mut self,
+        kernel: &Kernel,
+        modules_dir: &Path,
+    ) -> Result<Option<InitrdArtifact>, Error>;
 }
 
 /// Tier *none*: this deployment boots with no initrd (built-in drivers reach
@@ -56,7 +60,11 @@ pub trait InitrdProvider {
 pub struct NoInitrd;
 
 impl InitrdProvider for NoInitrd {
-    fn resolve(&mut self, _kernel: &Kernel) -> Result<Option<InitrdArtifact>, Error> {
+    fn resolve(
+        &mut self,
+        _kernel: &Kernel,
+        _modules_dir: &Path,
+    ) -> Result<Option<InitrdArtifact>, Error> {
         Ok(None)
     }
 }

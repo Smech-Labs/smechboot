@@ -117,7 +117,7 @@ impl EspWriter for FakeEsp {
 struct FakeInitrd;
 
 impl InitrdProvider for FakeInitrd {
-    fn resolve(&mut self, kernel: &Kernel) -> Result<Option<InitrdArtifact>, Error> {
+    fn resolve(&mut self, kernel: &Kernel, _modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
         Ok(Some(InitrdArtifact {
             path: PathBuf::from(format!("/var/cache/boot-manager/{}.img", kernel.kver)),
             key: format!("hash-{}", kernel.kver),

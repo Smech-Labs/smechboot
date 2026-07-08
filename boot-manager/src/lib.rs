@@ -7,6 +7,7 @@
 //! mutating `/usr`. See `docs/DESIGN.md`.
 
 pub mod esp;
+pub mod host_initrd;
 pub mod initrd;
 pub mod journal;
 pub mod kernel;
@@ -19,6 +20,7 @@ pub mod usr_source;
 pub mod var_cache;
 pub mod var_journal;
 
+pub use host_initrd::{CommandGenerator, Generator, HostInitrd, MemoryGenerator};
 pub use initrd::{InitrdArtifact, InitrdProvider, NoInitrd};
 pub use kernel::{Kernel, KernelType};
 pub use manager::{Manager, UpdateReport};

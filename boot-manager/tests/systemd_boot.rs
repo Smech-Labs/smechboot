@@ -211,7 +211,7 @@ struct FakeInitrd {
     cache: PathBuf,
 }
 impl InitrdProvider for FakeInitrd {
-    fn resolve(&mut self, kernel: &Kernel) -> Result<Option<InitrdArtifact>, Error> {
+    fn resolve(&mut self, kernel: &Kernel, _modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
         let path = self.cache.join(format!("{}.img", kernel.kver));
         write(&path, format!("initrd-{}", kernel.kver).as_bytes());
         Ok(Some(InitrdArtifact { path, key: format!("hash-{}", kernel.kver) }))

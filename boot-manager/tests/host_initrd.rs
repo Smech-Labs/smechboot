@@ -1,0 +1,115 @@
+//! Tier-3 host generation: template substitution, inputs-hash caching, stale
+//! reaping, and the no-output guard, all with the generator command faked so no
+//! real dracut/mkinitcpio is needed.
+
+use std::path::Path;
+
+use boot_manager::host_initrd::{Generator, HostInitrd, MemoryGenerator};
+use boot_manager::initrd::InitrdProvider;
+use boot_manager::{Error, Kernel};
+use tempfile::TempDir;
+
+fn template() -> Vec<String> {
+    ["mkinitrd", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+#[test]
+fn generates_on_miss_with_placeholders_substituted() {
+    let state = TempDir::new().unwrap();
+    let modules = Path::new("/var/lib/boot-manager/kernels/7.1.3-stable/modules");
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+
+    let art = host.resolve(&k, modules).unwrap().expect("host tier always produces an initrd");
+
+    // The artifact lands under the cache, keyed by the inputs hash, and exists.
+    assert!(art.path.exists());
+    assert!(art.path.starts_with(state.path().join("initrds/7.1.3-stable")));
+    assert!(art.path.ends_with(format!("{}.img", art.key)));
+
+    // The generator saw exactly one fully-substituted argv -- no placeholders left.
+    let calls = &host.generator().calls;
+    assert_eq!(calls.len(), 1);
+    let argv = &calls[0];
+    assert_eq!(argv[0..3], ["mkinitrd", "--kver", "7.1.3-stable"]);
+    assert_eq!(argv[4], modules.to_string_lossy());
+    assert_eq!(argv[5], art.path.to_string_lossy());
+    assert!(argv.iter().all(|a| !a.contains('{')), "no placeholder survived: {argv:?}");
+}
+
+#[test]
+fn cache_hit_does_not_regenerate() {
+    let state = TempDir::new().unwrap();
+    let modules = Path::new("/x/modules");
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+
+    let first = host.resolve(&k, modules).unwrap().unwrap();
+    let second = host.resolve(&k, modules).unwrap().unwrap();
+
+    assert_eq!(first, second, "same inputs resolve to the same artifact");
+    assert_eq!(host.generator().calls.len(), 1, "the second resolve is a cache hit");
+}
+
+#[test]
+fn a_changed_template_regenerates_and_reaps_the_stale_image() {
+    let state = TempDir::new().unwrap();
+    let modules = Path::new("/x/modules");
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+    let kdir = state.path().join("initrds/7.1.3-stable");
+
+    let old_key = {
+        let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+        host.resolve(&k, modules).unwrap().unwrap().key
+    };
+
+    // A different template hashes to a different key -> regenerate. The old image
+    // is reaped so the kver's dir does not accumulate.
+    let mut changed = template();
+    changed.insert(1, "--force".to_string());
+    let mut host = HostInitrd::new(state.path(), changed, MemoryGenerator::default());
+    let new_art = host.resolve(&k, modules).unwrap().unwrap();
+
+    assert_ne!(new_art.key, old_key);
+    assert!(!kdir.join(format!("{old_key}.img")).exists(), "stale image must be reaped");
+    let imgs: Vec<_> = std::fs::read_dir(&kdir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(imgs.len(), 1, "exactly one current image remains: {imgs:?}");
+}
+
+/// A generator that runs but writes nothing -- models a template missing
+/// `{output}`, so no initrd appears where boot-manager expects it.
+#[derive(Default)]
+struct SilentGenerator {
+    ran: bool,
+}
+impl Generator for SilentGenerator {
+    fn generate(&mut self, _argv: &[String], _output: &Path) -> Result<(), Error> {
+        self.ran = true;
+        Ok(())
+    }
+}
+
+#[test]
+fn missing_output_from_generator_is_an_error() {
+    let state = TempDir::new().unwrap();
+    let mut host = HostInitrd::new(state.path(), vec!["noop".to_string()], SilentGenerator::default());
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+
+    let err = host.resolve(&k, Path::new("/x/modules")).unwrap_err();
+    assert!(matches!(err, Error::Initrd(_)), "expected an initrd error, got {err:?}");
+    assert!(host.generator().ran, "the generator was still invoked");
+}
+
+#[test]
+fn path_traversal_kvers_are_rejected() {
+    let state = TempDir::new().unwrap();
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+    for bad in ["../evil", "..", "a/b", ""] {
+        let k = Kernel::new(bad, "stable", 1);
+        assert!(host.resolve(&k, Path::new("/x")).is_err(), "{bad:?} must be rejected");
+    }
+    assert!(host.generator().calls.is_empty(), "a rejected kver never reaches the generator");
+}

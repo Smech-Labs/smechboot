@@ -84,7 +84,8 @@ where
             // reads its modules from here, so this must precede it.
             self.cache.materialize(kver)?;
             let vmlinuz = self.cache.vmlinuz(kver)?;
-            let initrd = self.initrd.resolve(keep.kernel)?;
+            let modules_dir = self.cache.modules_dir(kver)?;
+            let initrd = self.initrd.resolve(keep.kernel, &modules_dir)?;
             self.esp.ensure(keep.kernel, &vmlinuz, initrd.as_ref())?;
             report.kept.push(kver.clone());
         }

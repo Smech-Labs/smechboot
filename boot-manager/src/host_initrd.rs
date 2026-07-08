@@ -1,0 +1,163 @@
+//! Host-generated initrd (tier 3): shell out to a generator command named
+//! entirely by config, so boot-manager carries no knowledge of any specific
+//! tool. The config supplies a command template -- an argv whose elements may
+//! contain the placeholders `{kver}`, `{modules_dir}`, and `{output}` -- which
+//! `resolve` substitutes and hands to a [`Generator`] to run. dracut,
+//! mkinitcpio, or a bespoke script all drop in with zero code here; picking the
+//! flags (including whether to bundle early microcode) is the template's job.
+//!
+//! Generated initrds are cached under `<state>/initrds/<kver>/<key>.img`, keyed
+//! by an inputs hash of `(kver, template)`. A unique `<kver>` already pins the
+//! module content (the crate-wide invariant), so hashing the modules themselves
+//! is unnecessary; the template stands in for "engine + config". `resolve`
+//! regenerates only on a cache miss and reaps superseded keys so `/var` does not
+//! accumulate stale images.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::initrd::{InitrdArtifact, InitrdProvider};
+use crate::kernel::Kernel;
+use crate::Error;
+
+/// Runs a fully-substituted generator argv. The command must create the initrd
+/// at `output`; `HostInitrd` verifies that afterwards.
+pub trait Generator {
+    fn generate(&mut self, argv: &[String], output: &Path) -> Result<(), Error>;
+}
+
+pub struct HostInitrd<G: Generator> {
+    /// Initrd cache root: `<state>/initrds`.
+    dir: PathBuf,
+    /// Command template; elements may contain `{kver}`/`{modules_dir}`/`{output}`.
+    template: Vec<String>,
+    generator: G,
+}
+
+impl<G: Generator> HostInitrd<G> {
+    /// Cache rooted under `state_dir` (usually the same `/var/lib/boot-manager`
+    /// the kernel cache uses), driving `generator` with `template`.
+    pub fn new(state_dir: impl Into<PathBuf>, template: Vec<String>, generator: G) -> Self {
+        HostInitrd { dir: state_dir.into().join("initrds"), template, generator }
+    }
+
+    /// Borrow the generator -- lets tests inspect recorded invocations.
+    pub fn generator(&self) -> &G {
+        &self.generator
+    }
+
+    fn substitute(&self, kver: &str, modules_dir: &Path, output: &Path) -> Vec<String> {
+        let modules = modules_dir.to_string_lossy();
+        let out = output.to_string_lossy();
+        self.template
+            .iter()
+            .map(|a| {
+                a.replace("{kver}", kver)
+                    .replace("{modules_dir}", &modules)
+                    .replace("{output}", &out)
+            })
+            .collect()
+    }
+}
+
+impl<G: Generator> InitrdProvider for HostInitrd<G> {
+    fn resolve(
+        &mut self,
+        kernel: &Kernel,
+        modules_dir: &Path,
+    ) -> Result<Option<InitrdArtifact>, Error> {
+        let kver = &kernel.kver;
+        valid_kver(kver)?;
+        let key = inputs_key(kver, &self.template);
+        let kdir = self.dir.join(kver);
+        let out = kdir.join(format!("{key}.img"));
+
+        // Cache hit: an initrd for this exact (kver, template) already exists.
+        if out.exists() {
+            return Ok(Some(InitrdArtifact { path: out, key }));
+        }
+
+        fs::create_dir_all(&kdir).map_err(|e| Error::Initrd(format!("mkdir {}: {e}", kdir.display())))?;
+        // Reap initrds from superseded inputs (e.g. a changed template) so a
+        // kver's cache dir never accumulates.
+        for entry in fs::read_dir(&kdir).map_err(|e| Error::Initrd(format!("read {}: {e}", kdir.display())))? {
+            let path = entry.map_err(|e| Error::Initrd(format!("read {}: {e}", kdir.display())))?.path();
+            if path != out {
+                let _ = fs::remove_file(&path);
+            }
+        }
+
+        let argv = self.substitute(kver, modules_dir, &out);
+        self.generator.generate(&argv, &out)?;
+        if !out.exists() {
+            return Err(Error::Initrd(format!(
+                "generator produced no initrd at {}; does the command template include {{output}}?",
+                out.display()
+            )));
+        }
+        Ok(Some(InitrdArtifact { path: out, key }))
+    }
+}
+
+/// FNV-1a over `(kver, template)`. Non-cryptographic and dependency-free -- a
+/// cache key, not a trust boundary -- and stable across builds so the `/var`
+/// cache survives upgrades (a format change merely forces one rebuild).
+fn inputs_key(kver: &str, template: &[String]) -> String {
+    let mut buf = String::from(kver);
+    for arg in template {
+        buf.push('\0');
+        buf.push_str(arg);
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in buf.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Reject a kver that would escape the initrd cache dir; guards the external
+/// kver on [`HostInitrd::resolve`], mirroring the other backends.
+fn valid_kver(kver: &str) -> Result<(), Error> {
+    if kver.is_empty() || kver == "." || kver == ".." || kver.contains('/') || kver.contains('\0') {
+        return Err(Error::Initrd(format!("invalid kver: {kver:?}")));
+    }
+    Ok(())
+}
+
+/// Real generator: spawns the argv as a subprocess and requires success.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CommandGenerator;
+
+impl Generator for CommandGenerator {
+    fn generate(&mut self, argv: &[String], _output: &Path) -> Result<(), Error> {
+        let (prog, rest) =
+            argv.split_first().ok_or_else(|| Error::Initrd("empty generator command template".into()))?;
+        let status = Command::new(prog)
+            .args(rest)
+            .status()
+            .map_err(|e| Error::Initrd(format!("spawn {prog}: {e}")))?;
+        if !status.success() {
+            return Err(Error::Initrd(format!("generator {prog} failed: {status}")));
+        }
+        Ok(())
+    }
+}
+
+/// Recording [`Generator`] for tests: logs each argv and writes a stub initrd to
+/// `output`, so a second `resolve` takes the cache-hit path.
+#[derive(Debug, Default)]
+pub struct MemoryGenerator {
+    pub calls: Vec<Vec<String>>,
+}
+
+impl Generator for MemoryGenerator {
+    fn generate(&mut self, argv: &[String], output: &Path) -> Result<(), Error> {
+        self.calls.push(argv.to_vec());
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent).map_err(|e| Error::Initrd(format!("mkdir {}: {e}", parent.display())))?;
+        }
+        fs::write(output, b"INITRD").map_err(|e| Error::Initrd(format!("write {}: {e}", output.display())))
+    }
+}
