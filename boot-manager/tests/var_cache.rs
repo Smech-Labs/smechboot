@@ -1,0 +1,154 @@
+//! Concrete `KernelCache` over `<state>/kernels`, with the mount ops faked.
+
+use std::fs;
+use std::path::Path;
+
+use boot_manager::store::KernelCache;
+use boot_manager::{meta, Kernel, KernelArtifacts, MemoryMounter, VarKernelCache};
+use tempfile::TempDir;
+
+/// Fake `/usr`-side artifacts to copy from; the image bytes tag their kver so a
+/// skipped re-copy is detectable.
+fn artifacts(dir: &Path, kver: &str, with_devel: bool) -> KernelArtifacts {
+    let image = dir.join(format!("{kver}.erofs"));
+    fs::write(&image, format!("IMAGE:{kver}")).unwrap();
+    let devel = with_devel.then(|| {
+        let p = dir.join(format!("{kver}.devel.erofs"));
+        fs::write(&p, "DEVEL").unwrap();
+        p
+    });
+    KernelArtifacts { image, signature: None, devel }
+}
+
+fn setup() -> (TempDir, TempDir, VarKernelCache<MemoryMounter>) {
+    let state = TempDir::new().unwrap();
+    let usr = TempDir::new().unwrap();
+    let cache = VarKernelCache::new(state.path(), MemoryMounter::default());
+    (state, usr, cache)
+}
+
+#[test]
+fn import_copies_bytes_and_meta_then_lists() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("7.1.3-stable", "stable", 20260118);
+    cache.import(&k, &artifacts(usr.path(), "7.1.3-stable", false)).unwrap();
+
+    let image = state.path().join("kernels/7.1.3-stable/image.erofs");
+    assert_eq!(fs::read_to_string(&image).unwrap(), "IMAGE:7.1.3-stable");
+
+    let ks = cache.list().unwrap();
+    assert_eq!(ks.len(), 1);
+    assert_eq!(ks[0].kver, "7.1.3-stable");
+    assert_eq!(ks[0].ktype, "stable");
+    assert_eq!(ks[0].release, 20260118);
+    assert!(!ks[0].booted_ok, "cache never sets booted_ok; the journal does");
+}
+
+#[test]
+fn import_copies_optional_devel() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("6.18.2-lts-6.18", "lts-6.18", 1);
+    cache.import(&k, &artifacts(usr.path(), "6.18.2-lts-6.18", true)).unwrap();
+    assert!(state.path().join("kernels/6.18.2-lts-6.18/devel.erofs").exists());
+}
+
+#[test]
+fn import_is_idempotent_and_never_reclobbers() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("7.1.3-stable", "stable", 1);
+    let arts = artifacts(usr.path(), "7.1.3-stable", false);
+    cache.import(&k, &arts).unwrap();
+
+    // A unique kver pins the bytes: a second import with changed source must not
+    // overwrite the cached copy.
+    fs::write(&arts.image, "DIFFERENT").unwrap();
+    cache.import(&k, &arts).unwrap();
+    let cached = fs::read_to_string(state.path().join("kernels/7.1.3-stable/image.erofs")).unwrap();
+    assert_eq!(cached, "IMAGE:7.1.3-stable");
+}
+
+#[test]
+fn materialize_mounts_image_then_overlay_and_is_idempotent() {
+    let (_state, usr, mut cache) = setup();
+    let k = Kernel::new("7.1.3-stable", "stable", 1);
+    cache.import(&k, &artifacts(usr.path(), "7.1.3-stable", false)).unwrap();
+
+    cache.materialize("7.1.3-stable").unwrap();
+    let ops = &cache.mounter().ops;
+    assert_eq!(ops.len(), 2, "one erofs mount + one overlay mount");
+    assert!(ops[0].starts_with("erofs "));
+    assert!(ops[0].contains("image.erofs") && ops[0].ends_with("/image"));
+    assert!(ops[1].starts_with("overlay "));
+    assert!(ops[1].contains("lower=") && ops[1].contains("/image/lib/modules/7.1.3-stable"));
+    assert!(ops[1].contains("upper=") && ops[1].contains("work="));
+    assert!(ops[1].ends_with("/modules"));
+
+    // Already mounted -> no additional mount operations.
+    cache.materialize("7.1.3-stable").unwrap();
+    assert_eq!(cache.mounter().ops.len(), 2);
+}
+
+#[test]
+fn materialize_without_import_errors() {
+    let (_state, _usr, mut cache) = setup();
+    assert!(cache.materialize("7.1.3-stable").is_err());
+}
+
+#[test]
+fn evict_unmounts_overlay_before_image_and_removes_bytes() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("7.1.3-stable", "stable", 1);
+    cache.import(&k, &artifacts(usr.path(), "7.1.3-stable", false)).unwrap();
+    cache.materialize("7.1.3-stable").unwrap();
+
+    cache.evict("7.1.3-stable").unwrap();
+    let umounts: Vec<&String> = cache.mounter().ops.iter().filter(|o| o.starts_with("umount")).collect();
+    assert_eq!(umounts.len(), 2);
+    assert!(umounts[0].ends_with("/modules"), "overlay must come down before the image it stacks on");
+    assert!(umounts[1].ends_with("/image"));
+
+    assert!(!state.path().join("kernels/7.1.3-stable").exists());
+    assert!(cache.list().unwrap().is_empty());
+
+    // Reaping an already-gone kernel is a no-op.
+    cache.evict("7.1.3-stable").unwrap();
+}
+
+#[test]
+fn vmlinuz_and_modules_dir_resolve_under_the_kver() {
+    let (_state, _usr, cache) = setup();
+    assert!(cache.vmlinuz("7.1.3-stable").unwrap().ends_with("kernels/7.1.3-stable/image/vmlinuz"));
+    assert!(cache.modules_dir("7.1.3-stable").unwrap().ends_with("kernels/7.1.3-stable/modules"));
+}
+
+#[test]
+fn list_skips_half_imported_entries() {
+    let (state, usr, mut cache) = setup();
+    cache.import(&Kernel::new("7.1.3-stable", "stable", 1), &artifacts(usr.path(), "7.1.3-stable", false)).unwrap();
+
+    // Meta present but image absent (mid-import or mid-reap).
+    let ghost = state.path().join("kernels/ghost");
+    fs::create_dir_all(&ghost).unwrap();
+    fs::write(ghost.join("meta"), meta::render("stable", 9)).unwrap();
+
+    let ks = cache.list().unwrap();
+    assert_eq!(ks.len(), 1);
+    assert_eq!(ks[0].kver, "7.1.3-stable");
+}
+
+#[test]
+fn missing_cache_dir_lists_empty() {
+    let td = TempDir::new().unwrap();
+    let cache = VarKernelCache::new(td.path().join("nonexistent"), MemoryMounter::default());
+    assert!(cache.list().unwrap().is_empty());
+}
+
+#[test]
+fn path_traversal_kvers_are_rejected() {
+    let (_state, usr, mut cache) = setup();
+    assert!(cache.import(&Kernel::new("../evil", "stable", 1), &artifacts(usr.path(), "evil", false)).is_err());
+    assert!(cache.materialize("../evil").is_err());
+    assert!(cache.evict("..").is_err());
+    assert!(cache.vmlinuz("a/b").is_err());
+    assert!(cache.modules_dir("").is_err());
+}

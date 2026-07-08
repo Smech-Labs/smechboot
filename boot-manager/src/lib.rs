@@ -16,6 +16,7 @@ pub mod policy;
 pub mod store;
 pub mod systemd_boot;
 pub mod usr_source;
+pub mod var_cache;
 pub mod var_journal;
 
 pub use initrd::{InitrdArtifact, InitrdProvider};
@@ -24,6 +25,7 @@ pub use manager::{Manager, UpdateReport};
 pub use store::{KernelArtifacts, KernelCache, KernelSource};
 pub use systemd_boot::{EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp};
 pub use usr_source::UsrKernelSource;
+pub use var_cache::{MemoryMounter, Mounter, SystemMounter, VarKernelCache};
 pub use var_journal::{RunningSource, VarJournal};
 pub use policy::{compute_keep_set, Keep, KeepDecision, KeepReason, RetentionConfig};
 
