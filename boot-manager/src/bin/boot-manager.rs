@@ -1,21 +1,32 @@
 //! boot-manager CLI.
 //!
-//! Only `report-booted` is wired so far: it is invoked once per boot from the
-//! boot-assessment unit (after `boot-complete.target`) to mark the running
-//! kernel as known-good, which is what gates demotion of the prior good kernel
-//! (see `docs/DESIGN.md` 6.2). `update` and friends need the slice-store and
-//! initrd backends, which are not yet implemented.
+//! - `update` -- the main reconcile pass: roll the boot menu to the keep-set,
+//!   copying kept kernels out of `/usr` into the `/var` cache and onto the ESP,
+//!   reaping the rest. Invoked from the kernel package's post-transaction
+//!   trigger (see `docs/KERNEL-PACKAGE-CONTRACT.md`) and configured entirely by
+//!   `/etc/boot-manager.toml`.
+//! - `report-booted` -- invoked once per boot from the boot-assessment unit
+//!   (after `boot-complete.target`) to mark the running kernel known-good, which
+//!   gates demotion of the prior good kernel (see `docs/DESIGN.md` 6.2).
 
 use std::process::ExitCode;
 
+use boot_manager::config::{Config, InitrdTier};
 use boot_manager::journal::BootJournal;
 use boot_manager::var_journal::VarJournal;
+use boot_manager::{
+    CommandGenerator, EfiVarEntryDefault, HostInitrd, InitrdBackend, Manager, NoInitrd,
+    RetentionConfig, SystemMounter, SystemdBootConfig, SystemdBootEsp, UsrKernelSource,
+    UpdateReport, VarKernelCache,
+};
 
 const DEFAULT_STATE: &str = "/var/lib/boot-manager";
+const DEFAULT_CONFIG: &str = "/etc/boot-manager.toml";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("update") => update(&args[2..]),
         Some("report-booted") => report_booted(&args[2..]),
         None | Some("-h" | "--help" | "help") => {
             usage();
@@ -34,14 +45,138 @@ fn usage() {
         "boot-manager -- kernel and boot-entry custody
 
 usage:
-  boot-manager report-booted [<kver>] [--state <dir>]
-      Mark a kernel (default: the running one) as successfully booted.
-      <dir> defaults to {DEFAULT_STATE}.
+  boot-manager update [--config <path>] [--state <dir>]
+      Reconcile the boot menu to the keep-set: import kept kernels from
+      /usr into the cache and ESP, reap the rest. <path> defaults to
+      {DEFAULT_CONFIG}, <dir> to {DEFAULT_STATE}.
 
-Other subcommands (update, ...) require slice-store and initrd backends that
-are not yet wired in this build."
+  boot-manager report-booted [<kver>] [--state <dir>]
+      Mark a kernel (default: the running one) as successfully booted."
     );
 }
+
+// --- update -----------------------------------------------------------------
+
+fn update(args: &[String]) -> ExitCode {
+    match run_update(args) {
+        Ok(report) => {
+            print_report(&report);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("update: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_update(args: &[String]) -> Result<UpdateReport, String> {
+    let mut state = DEFAULT_STATE.to_string();
+    let mut config_path = DEFAULT_CONFIG.to_string();
+    let mut config_explicit = false;
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--state" => state = next_value(&mut it, "--state")?,
+            "--config" => {
+                config_path = next_value(&mut it, "--config")?;
+                config_explicit = true;
+            }
+            other => return Err(format!("unknown flag {other:?}")),
+        }
+    }
+
+    let cfg = load_config(&config_path, config_explicit)?;
+
+    // entry_token and cmdline fall back to the kernel-install locations when the
+    // config omits them; both are required for a bootable entry.
+    let entry_token = cfg
+        .entry_token
+        .clone()
+        .or_else(|| read_trim("/etc/machine-id"))
+        .ok_or("no entry_token in config and /etc/machine-id is missing or empty")?;
+    let cmdline = cfg
+        .cmdline
+        .clone()
+        .or_else(|| read_trim("/etc/kernel/cmdline"))
+        .ok_or("no cmdline in config and /etc/kernel/cmdline is missing or empty")?;
+
+    let source = UsrKernelSource::new(UsrKernelSource::DEFAULT_DIR);
+    let cache = VarKernelCache::new(state.clone(), SystemMounter::default());
+    let esp = SystemdBootEsp::new(
+        SystemdBootConfig {
+            boot_root: cfg.boot_root.clone(),
+            entry_token,
+            cmdline,
+            timeout: cfg.timeout,
+        },
+        EfiVarEntryDefault::default(),
+    );
+    let initrd = build_initrd(&cfg, &state);
+    let journal = VarJournal::new(state.clone());
+
+    let mut mgr =
+        Manager::new(source, cache, esp, initrd, journal, RetentionConfig { extra: cfg.extra });
+    mgr.update().map_err(|e| e.to_string())
+}
+
+/// Build the configured initrd tier. Production always wires
+/// [`CommandGenerator`] behind the host tier.
+fn build_initrd(cfg: &Config, state: &str) -> InitrdBackend<CommandGenerator> {
+    match cfg.initrd.tier {
+        InitrdTier::None => InitrdBackend::None(NoInitrd),
+        InitrdTier::Host => {
+            InitrdBackend::Host(HostInitrd::new(state.to_string(), cfg.initrd.template.clone(), CommandGenerator))
+        }
+        InitrdTier::Thin => InitrdBackend::Thin,
+    }
+}
+
+fn load_config(path: &str, explicit: bool) -> Result<Config, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Config::parse(&text).map_err(|e| format!("{path}: {e}")),
+        // A missing default config is fine (all-defaults); a missing *named* one
+        // is a mistake worth stopping for.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => {
+            eprintln!("update: {path} not found; using defaults");
+            Ok(Config::default())
+        }
+        Err(e) => Err(format!("read {path}: {e}")),
+    }
+}
+
+fn print_report(report: &UpdateReport) {
+    if report.gc_skipped {
+        println!("running kernel unknown: ensured keep-set, skipped reaping");
+    }
+    println!("kept:    {}", join_or_dash(&report.kept));
+    println!("reaped:  {}", join_or_dash(&report.reaped));
+    if let Some(d) = &report.default {
+        println!("default: {d}");
+    }
+}
+
+fn join_or_dash(items: &[String]) -> String {
+    if items.is_empty() {
+        "--".to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
+fn read_trim(path: &str) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn next_value<'a>(it: &mut impl Iterator<Item = &'a String>, flag: &str) -> Result<String, String> {
+    it.next().cloned().ok_or_else(|| format!("{flag} needs a value"))
+}
+
+// --- report-booted ----------------------------------------------------------
 
 fn report_booted(args: &[String]) -> ExitCode {
     let mut kver: Option<String> = None;

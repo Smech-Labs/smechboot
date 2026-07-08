@@ -27,7 +27,9 @@ pub use initrd::{InitrdArtifact, InitrdBackend, InitrdProvider, NoInitrd};
 pub use kernel::{Kernel, KernelType};
 pub use manager::{Manager, UpdateReport};
 pub use store::{KernelArtifacts, KernelCache, KernelSource};
-pub use systemd_boot::{EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp};
+pub use systemd_boot::{
+    EfiVarEntryDefault, EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp,
+};
 pub use usr_source::UsrKernelSource;
 pub use var_cache::{MemoryMounter, Mounter, SystemMounter, VarKernelCache};
 pub use var_journal::{RunningSource, VarJournal};
