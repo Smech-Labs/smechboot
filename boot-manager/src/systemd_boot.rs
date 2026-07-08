@@ -90,9 +90,16 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
         stem.strip_prefix(&format!("{}-", self.cfg.entry_token)).map(str::to_string)
     }
 
-    fn entry_contents(&self, kernel: &Kernel) -> String {
+    fn entry_contents(&self, kernel: &Kernel, has_initrd: bool) -> String {
         let token = &self.cfg.entry_token;
         let kver = &kernel.kver;
+        // Emitted only for tiers that produce an initrd; the no-initrd tier drops
+        // the line so firmware boots vmlinuz directly.
+        let initrd_line = if has_initrd {
+            format!("initrd     /{token}/{kver}/initrd\n")
+        } else {
+            String::new()
+        };
         // `sort-key` groups by type; systemd-boot orders same-key entries by the
         // `version` field, newest first -- so menu order is policy-controlled.
         format!(
@@ -101,7 +108,7 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
              sort-key   {ktype}\n\
              machine-id {token}\n\
              linux      /{token}/{kver}/linux\n\
-             initrd     /{token}/{kver}/initrd\n\
+             {initrd_line}\
              options    {cmdline}\n",
             ktype = kernel.ktype,
             cmdline = self.cfg.cmdline,
@@ -123,7 +130,7 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
         &mut self,
         kernel: &Kernel,
         vmlinuz: &Path,
-        initrd: &InitrdArtifact,
+        initrd: Option<&InitrdArtifact>,
     ) -> Result<(), Error> {
         let kver = &kernel.kver;
         let dir = self.kernel_dir(kver);
@@ -136,13 +143,17 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
             copy(vmlinuz, &dst_linux)?;
         }
         let dst_initrd = dir.join("initrd");
-        if !dst_initrd.exists() {
-            copy(&initrd.path, &dst_initrd)?;
+        match initrd {
+            Some(art) if !dst_initrd.exists() => copy(&art.path, &dst_initrd)?,
+            Some(_) => {}
+            // No-initrd tier: clear a copy left by a prior tiered config so the
+            // entry never points at a dead file.
+            None => remove_file_idem(&dst_initrd)?,
         }
 
         let entry = self.entry_path(kver);
         mkdir_p(entry.parent().unwrap())?;
-        write_if_changed(&entry, self.entry_contents(kernel).as_bytes())?;
+        write_if_changed(&entry, self.entry_contents(kernel, initrd.is_some()).as_bytes())?;
 
         self.ensure_loader_conf()
     }

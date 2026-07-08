@@ -85,7 +85,7 @@ where
             self.cache.materialize(kver)?;
             let vmlinuz = self.cache.vmlinuz(kver)?;
             let initrd = self.initrd.resolve(keep.kernel)?;
-            self.esp.ensure(keep.kernel, &vmlinuz, &initrd)?;
+            self.esp.ensure(keep.kernel, &vmlinuz, initrd.as_ref())?;
             report.kept.push(kver.clone());
         }
 

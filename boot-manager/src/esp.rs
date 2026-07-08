@@ -14,14 +14,16 @@ use crate::kernel::Kernel;
 use crate::Error;
 
 pub trait EspWriter {
-    /// Ensure the ESP has a `vmlinuz`/`initrd` copy and a boot entry for this
-    /// kernel: `vmlinuz` copied from the cache path, `initrd` placed from the
-    /// already-resolved artifact. Idempotent; only writes on change.
+    /// Ensure the ESP has a `vmlinuz` copy and a boot entry for this kernel:
+    /// `vmlinuz` copied from the cache path, and -- when `initrd` is `Some` --
+    /// its bytes placed and an `initrd` line written. `None` is the no-initrd
+    /// tier: the entry omits `initrd` and any stale copy is cleared. Idempotent;
+    /// only writes on change.
     fn ensure(
         &mut self,
         kernel: &Kernel,
         vmlinuz: &Path,
-        initrd: &InitrdArtifact,
+        initrd: Option<&InitrdArtifact>,
     ) -> Result<(), Error>;
 
     /// Remove the ESP copy and boot entry for this kernel.

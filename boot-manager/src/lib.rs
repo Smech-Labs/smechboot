@@ -19,7 +19,7 @@ pub mod usr_source;
 pub mod var_cache;
 pub mod var_journal;
 
-pub use initrd::{InitrdArtifact, InitrdProvider};
+pub use initrd::{InitrdArtifact, InitrdProvider, NoInitrd};
 pub use kernel::{Kernel, KernelType};
 pub use manager::{Manager, UpdateReport};
 pub use store::{KernelArtifacts, KernelCache, KernelSource};

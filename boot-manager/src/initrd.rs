@@ -1,24 +1,29 @@
 //! Initrd seam.
 //!
-//! The initrd source varies per composition consumer (see `docs/DESIGN.md`
-//! section 10), so it is a seam rather than a baked-in choice:
+//! Whether a kernel needs an initrd at all -- and if so, who builds it -- varies
+//! per composition consumer (see `docs/DESIGN.md` section 10), so it is a seam
+//! rather than a baked-in choice. The `update` pass picks a backend per its
+//! config; three tiers are supported:
 //!
-//! - *prebuilt* -- sourced from the kernel slice (atomic; reproducible,
-//!   optionally a per-kernel x per-target-hardware matrix);
-//! - *host-generated* -- built on the system (FHS, package-based).
+//! - *none* ([`NoInitrd`]) -- the kernel reaches root unaided (built-in storage
+//!   and fs drivers, simple or cmdline-assembled root). The entry carries no
+//!   `initrd` line. Fastest boot; the compose-fhs "no initrd whatsoever" case.
+//! - *thin* -- a small Rust-built initrd baking in a configured kmod set from
+//!   the cache's `modules_dir`, for a fixed early job (e.g. verity/overlay
+//!   assembly of a signed slice root).
+//! - *host* -- shell out to a generic generator (dracut, mkinitcpio, ...) for
+//!   unknown hardware or complex root topologies.
 //!
 //! boot-manager owns host generation: this trait is the single entrance point,
-//! driven by the `update` pass, never a per-package generator step. dracut is
-//! excluded permanently; the engine behind the host-gen backend is pluggable
-//! and not yet chosen. Host-generated initrds are cached on writable `/var`
-//! keyed by an inputs-hash, so resolving regenerates only on a cache miss. An
-//! initrd is a *derived* artifact -- its durability follows module durability
-//! -- so it needs no store of its own beyond that cache and the ESP copy.
-
-use std::path::PathBuf;
+//! driven by `update`, never a per-package generator step. Generated initrds are
+//! cached on writable `/var` keyed by an inputs-hash, so resolving regenerates
+//! only on a cache miss. An initrd is a *derived* artifact -- its durability
+//! follows module durability -- so it needs no store of its own beyond that
+//! cache and the ESP copy.
 
 use crate::kernel::Kernel;
 use crate::Error;
+use std::path::PathBuf;
 
 /// A ready-to-place initrd: bytes with early microcode (`*-ucode.cpio`) already
 /// prepended. [`crate::esp::EspWriter`] copies these bytes onto the ESP; it
@@ -34,11 +39,24 @@ pub struct InitrdArtifact {
 }
 
 pub trait InitrdProvider {
-    /// Resolve a ready-to-place initrd for this kernel.
+    /// Resolve a ready-to-place initrd for this kernel, or `None` when this
+    /// deployment boots without one (tier *none*) -- in which case the ESP entry
+    /// omits the `initrd` line entirely.
     ///
-    /// Prebuilt backends source it from the slice. The host-gen backend
-    /// generates into the `/var` cache on a miss; takes `&mut self` because
-    /// that write is a mutation. The kernel's `/lib/modules/<kver>` is assumed
-    /// already referenced (mounted) by the caller before this runs.
-    fn resolve(&mut self, kernel: &Kernel) -> Result<InitrdArtifact, Error>;
+    /// Generating backends build into the `/var` cache on a miss; the method
+    /// takes `&mut self` because that write is a mutation. The kernel's
+    /// `/lib/modules/<kver>` is assumed already referenced (mounted) by the
+    /// caller before this runs.
+    fn resolve(&mut self, kernel: &Kernel) -> Result<Option<InitrdArtifact>, Error>;
+}
+
+/// Tier *none*: this deployment boots with no initrd (built-in drivers reach
+/// root directly). Always resolves to `None`, so every entry omits `initrd`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoInitrd;
+
+impl InitrdProvider for NoInitrd {
+    fn resolve(&mut self, _kernel: &Kernel) -> Result<Option<InitrdArtifact>, Error> {
+        Ok(None)
+    }
 }

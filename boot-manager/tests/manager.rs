@@ -93,9 +93,11 @@ impl EspWriter for FakeEsp {
         &mut self,
         kernel: &Kernel,
         _vmlinuz: &Path,
-        initrd: &InitrdArtifact,
+        initrd: Option<&InitrdArtifact>,
     ) -> Result<(), Error> {
-        self.placed.borrow_mut().insert(kernel.kver.clone(), initrd.key.clone());
+        // Records the initrd key placed, or "<none>" for the no-initrd tier.
+        let key = initrd.map_or_else(|| "<none>".to_string(), |a| a.key.clone());
+        self.placed.borrow_mut().insert(kernel.kver.clone(), key);
         Ok(())
     }
     fn remove(&mut self, kernel: &Kernel) -> Result<(), Error> {
@@ -115,11 +117,11 @@ impl EspWriter for FakeEsp {
 struct FakeInitrd;
 
 impl InitrdProvider for FakeInitrd {
-    fn resolve(&mut self, kernel: &Kernel) -> Result<InitrdArtifact, Error> {
-        Ok(InitrdArtifact {
+    fn resolve(&mut self, kernel: &Kernel) -> Result<Option<InitrdArtifact>, Error> {
+        Ok(Some(InitrdArtifact {
             path: PathBuf::from(format!("/var/cache/boot-manager/{}.img", kernel.kver)),
             key: format!("hash-{}", kernel.kver),
-        })
+        }))
     }
 }
 

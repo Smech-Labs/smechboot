@@ -44,7 +44,7 @@ fn ensure_writes_entry_images_and_loader_conf_idempotently() {
     write(&initrd.path, b"INITRD");
 
     let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
-    esp.ensure(&k, &vmlinuz, &initrd).unwrap();
+    esp.ensure(&k, &vmlinuz, Some(&initrd)).unwrap();
 
     let entry = boot.path().join("loader/entries/abcd-6.18.2-stable.conf");
     let body = fs::read_to_string(&entry).unwrap();
@@ -64,8 +64,40 @@ fn ensure_writes_entry_images_and_loader_conf_idempotently() {
     );
 
     // Second pass is a no-op (no panic, files unchanged).
-    esp.ensure(&k, &vmlinuz, &initrd).unwrap();
+    esp.ensure(&k, &vmlinuz, Some(&initrd)).unwrap();
     assert_eq!(fs::read_to_string(&entry).unwrap(), body);
+}
+
+#[test]
+fn ensure_omits_initrd_when_none_and_clears_stale_copy() {
+    let boot = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = cache.path().join("6.18.2-stable/vmlinuz");
+    write(&vmlinuz, b"VMLINUZ");
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    // Tier 1: entry has vmlinuz but no initrd line, and no initrd file is placed.
+    let entry = boot.path().join("loader/entries/abcd-6.18.2-stable.conf");
+    let body = fs::read_to_string(&entry).unwrap();
+    assert!(body.contains("linux      /abcd/6.18.2-stable/linux"), "{body}");
+    assert!(!body.contains("initrd"), "no-initrd entry must carry no initrd line: {body}");
+    assert!(!boot.path().join("abcd/6.18.2-stable/initrd").exists());
+
+    // A later pass that supplies an initrd adds it; dropping it again clears the
+    // stale copy so the entry never points at a dead file.
+    let initrd = InitrdArtifact { path: cache.path().join("i.img"), key: "h".into() };
+    write(&initrd.path, b"INITRD");
+    esp.ensure(&k, &vmlinuz, Some(&initrd)).unwrap();
+    assert!(boot.path().join("abcd/6.18.2-stable/initrd").exists());
+    assert!(fs::read_to_string(&entry).unwrap().contains("initrd     /abcd/6.18.2-stable/initrd"));
+
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    assert!(!boot.path().join("abcd/6.18.2-stable/initrd").exists());
+    assert!(!fs::read_to_string(&entry).unwrap().contains("initrd"));
 }
 
 #[test]
@@ -81,7 +113,7 @@ fn remove_retires_entry_and_images() {
     write(&initrd.path, b"INITRD");
 
     let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
-    esp.ensure(&k, &vmlinuz, &initrd).unwrap();
+    esp.ensure(&k, &vmlinuz, Some(&initrd)).unwrap();
     assert!(boot.path().join("abcd/6.18.2-stable/linux").exists());
 
     esp.remove(&k).unwrap();
@@ -179,10 +211,10 @@ struct FakeInitrd {
     cache: PathBuf,
 }
 impl InitrdProvider for FakeInitrd {
-    fn resolve(&mut self, kernel: &Kernel) -> Result<InitrdArtifact, Error> {
+    fn resolve(&mut self, kernel: &Kernel) -> Result<Option<InitrdArtifact>, Error> {
         let path = self.cache.join(format!("{}.img", kernel.kver));
         write(&path, format!("initrd-{}", kernel.kver).as_bytes());
-        Ok(InitrdArtifact { path, key: format!("hash-{}", kernel.kver) })
+        Ok(Some(InitrdArtifact { path, key: format!("hash-{}", kernel.kver) }))
     }
 }
 
