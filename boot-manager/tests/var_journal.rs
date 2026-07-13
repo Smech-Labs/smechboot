@@ -3,9 +3,12 @@
 use boot_manager::journal::BootJournal;
 use boot_manager::var_journal::{RunningSource, VarJournal};
 
+mod common;
+use common::tempdir;
+
 #[test]
 fn report_booted_then_is_booted_ok() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir().unwrap();
     let mut j = VarJournal::new(dir.path());
 
     assert!(!j.is_booted_ok("6.18.2-stable").unwrap());
@@ -20,7 +23,7 @@ fn report_booted_then_is_booted_ok() {
 
 #[test]
 fn running_kver_reads_proc_trimming_newline() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir().unwrap();
     let osrelease = dir.path().join("osrelease");
     std::fs::write(&osrelease, "6.18.2-stable\n").unwrap();
 
@@ -30,7 +33,7 @@ fn running_kver_reads_proc_trimming_newline() {
 
 #[test]
 fn running_kver_is_none_when_source_missing_or_absent() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir().unwrap();
 
     // Missing proc file -> None (caller must refuse GC).
     let missing = VarJournal::new(dir.path())
@@ -48,7 +51,7 @@ fn running_kver_is_none_when_source_missing_or_absent() {
 
 #[test]
 fn marker_persists_across_journal_instances() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir().unwrap();
     {
         let mut j = VarJournal::new(dir.path());
         j.report_booted("6.18.0-lts").unwrap();
@@ -60,7 +63,7 @@ fn marker_persists_across_journal_instances() {
 
 #[test]
 fn path_traversal_kvers_are_rejected() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir().unwrap();
     let mut j = VarJournal::new(dir.path());
 
     for bad in ["", ".", "..", "../escape", "a/b"] {

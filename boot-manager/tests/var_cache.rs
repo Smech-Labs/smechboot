@@ -5,7 +5,8 @@ use std::path::Path;
 
 use boot_manager::store::KernelCache;
 use boot_manager::{meta, Kernel, KernelArtifacts, MemoryMounter, VarKernelCache};
-use tempfile::TempDir;
+mod common;
+use common::TempDir;
 
 /// Fake `/usr`-side artifacts to copy from; the image bytes tag their kver so a
 /// skipped re-copy is detectable.

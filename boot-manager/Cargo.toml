@@ -12,6 +12,9 @@ name = "boot_manager"
 path = "src/lib.rs"
 
 [dependencies]
+# Atomic file writes: renameat + fsync of file and parent dir (see src/atomic.rs).
+# Replaces tempfile (and its fastrand/getrandom/once_cell stack) with the same
+# rustix-direct pattern ca-trust uses.
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
-tempfile = "3"

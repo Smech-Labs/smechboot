@@ -6,7 +6,8 @@ use std::path::Path;
 use boot_manager::host_initrd::{HostInitrd, MemoryGenerator};
 use boot_manager::initrd::{InitrdBackend, InitrdProvider, NoInitrd};
 use boot_manager::{Error, Kernel};
-use tempfile::TempDir;
+mod common;
+use common::TempDir;
 
 fn kernel() -> Kernel {
     Kernel::new("7.1.3-stable", "stable", 4)

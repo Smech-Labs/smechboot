@@ -14,6 +14,9 @@ use boot_manager::store::{KernelArtifacts, KernelCache, KernelSource};
 use boot_manager::systemd_boot::{MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp};
 use boot_manager::{Error, Manager};
 
+mod common;
+use common::tempdir;
+
 fn write(path: &Path, bytes: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
@@ -30,9 +33,9 @@ fn cfg(boot: &Path) -> SystemdBootConfig {
 
 #[test]
 fn ensure_writes_entry_images_and_loader_conf_idempotently() {
-    let boot = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let initrd_src = tempfile::tempdir().unwrap();
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let initrd_src = tempdir().unwrap();
 
     let k = Kernel::new("6.18.2-stable", "stable", 2);
     let vmlinuz = cache.path().join("6.18.2-stable/vmlinuz");
@@ -70,8 +73,8 @@ fn ensure_writes_entry_images_and_loader_conf_idempotently() {
 
 #[test]
 fn ensure_omits_initrd_when_none_and_clears_stale_copy() {
-    let boot = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
 
     let k = Kernel::new("6.18.2-stable", "stable", 2);
     let vmlinuz = cache.path().join("6.18.2-stable/vmlinuz");
@@ -102,9 +105,9 @@ fn ensure_omits_initrd_when_none_and_clears_stale_copy() {
 
 #[test]
 fn remove_retires_entry_and_images() {
-    let boot = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let initrd_src = tempfile::tempdir().unwrap();
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let initrd_src = tempdir().unwrap();
 
     let k = Kernel::new("6.18.2-stable", "stable", 2);
     let vmlinuz = cache.path().join("6.18.2-stable/vmlinuz");
@@ -125,7 +128,7 @@ fn remove_retires_entry_and_images() {
 
 #[test]
 fn default_roundtrips_and_ignores_foreign_entries() {
-    let boot = tempfile::tempdir().unwrap();
+    let boot = tempdir().unwrap();
 
     let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
     let k = Kernel::new("6.18.2-mainline-debug", "mainline-debug", 2); // dashed kver
@@ -237,10 +240,10 @@ impl BootJournal for FakeJournal {
 
 #[test]
 fn manager_rolls_bls_entries_to_match_the_keepset() {
-    let boot = tempfile::tempdir().unwrap();
-    let usr = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let initrd_cache = tempfile::tempdir().unwrap();
+    let boot = tempdir().unwrap();
+    let usr = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let initrd_cache = tempdir().unwrap();
 
     // Populate the read-only source (/usr) with each kernel's erofs image. The
     // image content stands in for the vmlinuz the cache extracts on materialize.

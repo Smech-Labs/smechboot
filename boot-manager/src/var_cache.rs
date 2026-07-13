@@ -324,7 +324,7 @@ fn write_if_changed(path: &Path, contents: &[u8]) -> Result<(), Error> {
     if let Some(parent) = path.parent() {
         mkdir_p(parent)?;
     }
-    fs::write(path, contents).map_err(|e| Error::Store(format!("write {}: {e}", path.display())))
+    crate::atomic::write(path, contents).map_err(|e| Error::Store(format!("write {}: {e}", path.display())))
 }
 
 fn remove_dir_idem(path: &Path) -> Result<(), Error> {

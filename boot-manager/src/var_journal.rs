@@ -94,7 +94,7 @@ impl BootJournal for VarJournal {
         let marker = self.marker(kver);
         // Existence is the signal; writing the kver makes the file self-describing.
         // Idempotent: re-marking an already-good kver is a harmless overwrite.
-        fs::write(&marker, format!("{kver}\n"))
+        crate::atomic::write(&marker, format!("{kver}\n").as_bytes())
             .map_err(|e| Error::Journal(format!("write {}: {e}", marker.display())))
     }
 }

@@ -7,7 +7,8 @@ use std::path::Path;
 use boot_manager::host_initrd::{Generator, HostInitrd, MemoryGenerator};
 use boot_manager::initrd::InitrdProvider;
 use boot_manager::{Error, Kernel};
-use tempfile::TempDir;
+mod common;
+use common::TempDir;
 
 fn template() -> Vec<String> {
     ["mkinitrd", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]

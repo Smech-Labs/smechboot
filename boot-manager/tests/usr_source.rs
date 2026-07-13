@@ -6,7 +6,8 @@ use std::path::Path;
 
 use boot_manager::store::KernelSource;
 use boot_manager::UsrKernelSource;
-use tempfile::TempDir;
+mod common;
+use common::TempDir;
 
 fn write(dir: &Path, name: &str, contents: &str) {
     fs::write(dir.join(name), contents).unwrap();
