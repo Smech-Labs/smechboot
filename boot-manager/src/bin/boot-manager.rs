@@ -5,28 +5,34 @@
 //!   reaping the rest. Invoked from the kernel package's post-transaction
 //!   trigger (see `docs/KERNEL-PACKAGE-CONTRACT.md`) and configured entirely by
 //!   `/etc/boot-manager.toml`.
+//! - `mount-modules` -- invoked once per boot, early, to serve the running
+//!   kernel's modules from the cache at `/lib/modules/<kver>`. The mounts
+//!   `update` makes live in the kernel's mount table, so a reboot drops them.
 //! - `report-booted` -- invoked once per boot from the boot-assessment unit
 //!   (after `boot-complete.target`) to mark the running kernel known-good, which
 //!   gates demotion of the prior good kernel (see `docs/DESIGN.md` 6.2).
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use boot_manager::config::{Config, InitrdTier};
 use boot_manager::journal::BootJournal;
 use boot_manager::var_journal::VarJournal;
 use boot_manager::{
-    CommandGenerator, EfiVarEntryDefault, HostInitrd, InitrdBackend, Manager, NoInitrd,
-    RetentionConfig, SystemMounter, SystemdBootConfig, SystemdBootEsp, UsrKernelSource,
-    UpdateReport, VarKernelCache,
+    mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault, HostInitrd,
+    InitrdBackend, Manager, NoInitrd, RetentionConfig, SystemMounter, SystemdBootConfig,
+    SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
 };
 
 const DEFAULT_STATE: &str = "/var/lib/boot-manager";
+const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
 const DEFAULT_CONFIG: &str = "/etc/boot-manager.toml";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("update") => update(&args[2..]),
+        Some("mount-modules") => mount_modules(&args[2..]),
         Some("report-booted") => report_booted(&args[2..]),
         None | Some("-h" | "--help" | "help") => {
             usage();
@@ -50,9 +56,65 @@ usage:
       /usr into the cache and ESP, reap the rest. <path> defaults to
       {DEFAULT_CONFIG}, <dir> to {DEFAULT_STATE}.
 
+  boot-manager mount-modules [--state <dir>] [--modules-root <dir>]
+      Serve the running kernel's modules from the cache at
+      <dir>/<kver> (default {MODULES_ROOT}). Idempotent.
+
   boot-manager report-booted [<kver>] [--state <dir>]
       Mark a kernel (default: the running one) as successfully booted."
     );
+}
+
+// --- mount-modules ----------------------------------------------------------
+
+/// Re-establish the running kernel's `/lib/modules/<kver>` after a boot.
+///
+/// `update`'s materialization is a set of mounts, and mounts do not survive a
+/// reboot -- so without this the tree is empty and every modprobe, udev
+/// MODALIAS hotplug and in-kernel request_module fails.
+fn mount_modules(args: &[String]) -> ExitCode {
+    let mut state = DEFAULT_STATE.to_string();
+    let mut modules_root = MODULES_ROOT.to_string();
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let taken = match a.as_str() {
+            "--state" => it.next().map(|v| state = v.clone()),
+            "--modules-root" => it.next().map(|v| modules_root = v.clone()),
+            other => {
+                eprintln!("mount-modules: unknown flag {other:?}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if taken.is_none() {
+            eprintln!("mount-modules: {a} needs a value");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let kver = match running_kver(Path::new(OSRELEASE)) {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("mount-modules: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut cache = VarKernelCache::new(state, SystemMounter::default());
+    let mut mounter = SystemMounter::default();
+    match mount_running_modules(&mut cache, &mut mounter, &kver, Path::new(&modules_root)) {
+        Ok(report) if report.mounted => {
+            println!("mounted {} at {}", report.kver, report.target.display());
+            ExitCode::SUCCESS
+        }
+        Ok(report) => {
+            println!("{} already served at {}", report.kver, report.target.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("mount-modules: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 // --- update -----------------------------------------------------------------

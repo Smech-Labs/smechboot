@@ -16,6 +16,7 @@ pub mod kernel;
 pub mod manager;
 pub mod meta;
 pub mod policy;
+pub mod runtime;
 pub mod store;
 pub mod systemd_boot;
 pub mod usr_source;
@@ -35,6 +36,7 @@ pub use usr_source::UsrKernelSource;
 pub use var_cache::{MemoryMounter, Mounter, SystemMounter, VarKernelCache};
 pub use var_journal::{RunningSource, VarJournal};
 pub use policy::{compute_keep_set, Keep, KeepDecision, KeepReason, RetentionConfig};
+pub use runtime::{mount_running_modules, running_kver, MountReport, MODULES_ROOT};
 
 #[derive(Debug)]
 pub enum Error {

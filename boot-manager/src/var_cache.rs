@@ -38,6 +38,10 @@ pub trait Mounter {
     fn mount_erofs(&mut self, image: &Path, target: &Path) -> Result<(), Error>;
     /// Stack a writable overlay (`lower` read-only, `upper`/`work` writable) at `target`.
     fn mount_overlay(&mut self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<(), Error>;
+    /// Bind an already-mounted directory into a second place. Used to serve
+    /// the cache's merged module tree at the `/lib/modules/<kver>` that
+    /// modprobe, depmod and the kernel's own request_module path look at.
+    fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error>;
     /// Unmount whatever is at `target`. Callers guard with [`Self::is_mounted`].
     fn unmount(&mut self, target: &Path) -> Result<(), Error>;
     /// Whether something is currently mounted at `target` -- the idempotency check.
@@ -222,6 +226,10 @@ impl Mounter for SystemMounter {
         run(Command::new("mount").arg("-t").arg("overlay").arg("overlay").arg("-o").arg(opts).arg(target))
     }
 
+    fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
+        run(Command::new("mount").arg("--bind").arg(source).arg(target))
+    }
+
     fn unmount(&mut self, target: &Path) -> Result<(), Error> {
         run(Command::new("umount").arg(target))
     }
@@ -288,6 +296,13 @@ impl Mounter for MemoryMounter {
             work.display(),
             target.display()
         ));
+        self.mounted.insert(target.to_path_buf());
+        Ok(())
+    }
+
+    fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
+        mkdir_p(target)?;
+        self.ops.push(format!("bind {} -> {}", source.display(), target.display()));
         self.mounted.insert(target.to_path_buf());
         Ok(())
     }

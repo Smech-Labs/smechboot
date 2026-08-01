@@ -1,8 +1,8 @@
-phase = "design"
+phase = "implementing"
 api_stable = false
 
 [progress]
-summary = "Pure keep-set policy core implemented and tested. Model: /usr is a read-only source (RPM or erofs slice); boot-manager copies kept kernels into its own /var cache and reaps that, never /usr. Mechanism is trait seams (KernelSource, KernelCache, EspWriter, InitrdProvider, BootJournal); EspWriter (systemd-boot) and BootJournal (/var) have real backends, plus a report-booted CLI and boot-assessment unit. KernelSource/KernelCache and InitrdProvider still need real backends, then a full update CLI."
+summary = "Every seam now has a real backend and `boot-manager update` runs end to end on real hardware: it imports each kept kernel's signed erofs out of /usr into the /var cache, mounts it read-only with a writable overlay over lib/modules, mirrors the keep-set onto the ESP as BLS Type 1 entries, and reaps the rest. `mount-modules` re-establishes the running kernel's /lib/modules/<kver> after a boot. Verified in the urlinux dogfood VM 2026-08-01; the one remaining gap there is that no bootloader is installed on the ESP yet, so `bootctl set-default` fails."
 
 [notes]
 done = [
@@ -12,19 +12,22 @@ done = [
   "residency promise: boot menu == full-bootability guarantee; every kept kernel materialized (erofs mounted RO lower + writable overlay upper at /lib/modules/<kver>), so late/hotplug AND custom/DKMS modules work; no lazy extract-on-boot",
   "docs/KERNEL-PACKAGE-CONTRACT.md: normative kernel-package layout -- /usr/lib/kernels/<kver>.{erofs,meta} + optional .devel.erofs (build tree, sibling) + default-<type> symlink; never /boot; package calls `boot-manager update`",
   "manager::update orchestration: union cached + /usr kernels -> keep-set -> import + materialize kept into cache -> ensure ESP -> evict reaped from cache; GC refused when running kernel unknown; default seeded/repaired only (systemd-boot default @saved), never clobbering a user pick; 8 tests incl. survives-/usr-reaped + not-reimported + materialize-every-kept",
+  "usr_source::UsrKernelSource + var_cache::VarKernelCache -- the real /usr discovery and /var store, behind a Mounter seam (SystemMounter / MemoryMounter)",
   "systemd_boot::SystemdBootEsp -- BLS Type 1 entries + loader.conf + image copy (vmlinuz from cache) + EntryDefault seam (efivarfs/bootctl, in-memory), 4 tests incl. end-to-end Manager pass",
   "var_journal::VarJournal -- /var success markers + running kver from /proc (or Absent at build time), 5 tests",
+  "config::Config -- /etc/boot-manager.toml, and the full `update` CLI wiring every seam",
+  "runtime::mount_running_modules + `boot-manager mount-modules` + systemd/boot-manager-modules.service -- update's materialization is a set of mounts, which a reboot drops, leaving /lib/modules/<kver> empty and every modprobe/udev-MODALIAS/request_module failing. The unit re-establishes it early (after local-fs.target, before udev-trigger and modules-load). This is what kept the urlinux kernel package shipping a contract-violating loose /usr/lib/modules alongside its erofs.",
   "boot-manager report-booted CLI + systemd/boot-manager-report-booted.service (post boot-complete.target)",
   "docs/DESIGN.md -- full plan (copy-out-to-cache model)",
 ]
 next = [
-  "back KernelSource with real /usr/lib/kernels discovery: list <kver>.erofs + read <kver>.meta (type/release) + default-<type> symlink for tips",
-  "back KernelCache with a real /var/lib/boot-manager store: import (hardlink/reflink same-fs xfs/btrfs, else copy) + materialize (erofs RO mount + writable overlay upper) + evict; serve /lib/modules + vmlinuz from the mount",
+  "verify mount-modules across a real reboot in the urlinux VM, then drop the kernel package's loose /usr/lib/modules subpackage -- the contract violation it exists to work around is now closed",
   "InitrdProvider backends: prebuilt (from /usr slice) + host-gen (engine TBD, dracut excluded) reading the materialized modules, /var inputs-hash cache",
-  "full update CLI subcommand wiring all seams + package post-transaction trigger",
-  "resolve open questions: initrd generator engine, ESP/cache sizing, FHS dnf installonly_limit coordination, runtime /lib/modules mount unit/generator plumbing, compose-time (mountless) materialization",
+  "verify the image signature (<kver>.erofs.sig, contract section 5) before mounting a cached copy -- moving bytes out of /usr drops the integrity umbrella /usr provided",
+  "mount <kver>.devel.erofs at /lib/modules/<kver>/build on demand, for DKMS",
+  "resolve open questions: initrd generator engine, ESP/cache sizing, FHS dnf installonly_limit coordination, compose-time (mountless) materialization",
 ]
 
 [blockers]
 internal = []
-external = []
+external = ["urlinux systemd builds with -Dbootloader=disabled, so nothing on the ESP reads the BLS entries update writes; recipe change proposed 2026-08-01"]

@@ -1,0 +1,33 @@
+[Unit]
+Description=Serve the running kernel's modules from the boot-manager cache
+Documentation=https://foo-projects.org/boot-manager
+# `boot-manager update` materializes every kept kernel -- image mounted
+# read-only, writable overlay stacked over its lib/modules/<kver>. Those are
+# mounts, so a reboot takes them with it and /lib/modules/<kver> comes up
+# empty. Re-establish it here, once, early.
+#
+# Ordering: the cache lives on /var, so this cannot run before local
+# filesystems are up; and it must be in place before anything asks for a
+# module. That puts it between local-fs.target and the two consumers that
+# reach for modules by name -- udev's coldplug trigger and modules-load.
+# Everything genuinely needed to *reach* /var (virtio, the root filesystem,
+# the console) is builtin in the urlinux kernel, so nothing in that window
+# needs a module.
+DefaultDependencies=no
+After=local-fs.target
+Requires=local-fs.target
+Before=sysinit.target systemd-udev-trigger.service systemd-modules-load.service
+Before=shutdown.target
+Conflicts=shutdown.target
+ConditionPathExists=/var/lib/boot-manager/kernels
+ConditionPathExists=/proc/sys/kernel/osrelease
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/boot-manager mount-modules
+# The mount belongs to the machine, not to this unit's lifetime.
+MountFlags=shared
+
+[Install]
+WantedBy=sysinit.target
