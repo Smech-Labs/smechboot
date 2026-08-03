@@ -6,3 +6,4 @@ members = ["boot-manager"]
 edition = "2021"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
+version = "0.0.2"
