@@ -1,0 +1,152 @@
+//! The compose-time `Mounter`: materialize a kernel without privilege.
+//!
+//! These build a real erofs with `mkfs.erofs` and read it back with
+//! `fsck.erofs`, because the whole point of the backend is that it works where
+//! `mount -t erofs -o loop` does not -- a fake extractor would prove nothing
+//! about that. Both tools ship in erofs-utils; the tests skip when they are
+//! absent rather than failing on a machine that lacks them.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use boot_manager::store::KernelCache;
+use boot_manager::{ExtractMounter, Kernel, KernelArtifacts, Mounter, VarKernelCache};
+mod common;
+use common::TempDir;
+
+const KVER: &str = "7.1.5-stable";
+const VMLINUZ: &[u8] = b"\x7fELF-not-really-a-kernel";
+
+fn have_erofs_tools() -> bool {
+    ["mkfs.erofs", "fsck.erofs"]
+        .iter()
+        .all(|t| Command::new(t).arg("--help").output().is_ok())
+}
+
+/// A kernel erofs shaped like the real thing: `/vmlinuz` at the root plus a
+/// module tree, so a test can tell "extracted only vmlinuz" from "unpacked
+/// everything".
+fn build_image(dir: &Path) -> std::path::PathBuf {
+    let src = dir.join("src");
+    let modules = src.join("lib/modules").join(KVER);
+    fs::create_dir_all(&modules).unwrap();
+    fs::write(src.join("vmlinuz"), VMLINUZ).unwrap();
+    fs::write(modules.join("modules.dep"), b"# depmod output\n").unwrap();
+    fs::write(modules.join("fake.ko"), vec![0u8; 4096]).unwrap();
+
+    let image = dir.join(format!("{KVER}.erofs"));
+    let out = Command::new("mkfs.erofs").arg(&image).arg(&src).output().unwrap();
+    assert!(out.status.success(), "mkfs.erofs: {}", String::from_utf8_lossy(&out.stderr));
+    image
+}
+
+#[test]
+fn materialize_extracts_vmlinuz_without_mounting() {
+    if !have_erofs_tools() {
+        eprintln!("skip: erofs-utils not installed");
+        return;
+    }
+    let usr = TempDir::new().unwrap();
+    let state = TempDir::new().unwrap();
+    let image = build_image(usr.path());
+
+    let mut cache = VarKernelCache::new(state.path(), ExtractMounter::default());
+    let k = Kernel::new(KVER, "stable", 20260801);
+    cache
+        .import(&k, &KernelArtifacts { image, signature: None, devel: None })
+        .unwrap();
+    cache.materialize(KVER).unwrap();
+
+    let vmlinuz = cache.vmlinuz(KVER).unwrap();
+    assert_eq!(fs::read(&vmlinuz).unwrap(), VMLINUZ, "the real kernel bytes, read out of the image");
+}
+
+/// The backend deliberately materializes less than a mount would: unpacking the
+/// whole depmod'd module tree into the image being built would duplicate --
+/// uncompressed -- the image.erofs sitting right beside it. `mount-modules`
+/// establishes the real tree on first boot.
+#[test]
+fn materialize_does_not_unpack_the_module_tree() {
+    if !have_erofs_tools() {
+        eprintln!("skip: erofs-utils not installed");
+        return;
+    }
+    let usr = TempDir::new().unwrap();
+    let state = TempDir::new().unwrap();
+    let image = build_image(usr.path());
+
+    let mut cache = VarKernelCache::new(state.path(), ExtractMounter::default());
+    cache
+        .import(
+            &Kernel::new(KVER, "stable", 20260801),
+            &KernelArtifacts { image, signature: None, devel: None },
+        )
+        .unwrap();
+    cache.materialize(KVER).unwrap();
+
+    let image_mnt = state.path().join("kernels").join(KVER).join("image");
+    assert!(!image_mnt.join("lib").exists(), "the module tree must not be unpacked into the image");
+    let modules_dir = cache.modules_dir(KVER).unwrap();
+    assert!(modules_dir.is_dir(), "the mount point still resolves to a real path");
+    assert_eq!(
+        fs::read_dir(&modules_dir).unwrap().count(),
+        0,
+        "and it is empty -- no overlay is assembled offline"
+    );
+}
+
+/// A repeated compose pass must not re-extract. `is_mounted` is what the cache
+/// consults to decide, so it has to report the extraction as already done.
+#[test]
+fn materialize_is_idempotent() {
+    if !have_erofs_tools() {
+        eprintln!("skip: erofs-utils not installed");
+        return;
+    }
+    let usr = TempDir::new().unwrap();
+    let state = TempDir::new().unwrap();
+    let image = build_image(usr.path());
+
+    let mut cache = VarKernelCache::new(state.path(), ExtractMounter::default());
+    cache
+        .import(
+            &Kernel::new(KVER, "stable", 20260801),
+            &KernelArtifacts { image, signature: None, devel: None },
+        )
+        .unwrap();
+    cache.materialize(KVER).unwrap();
+
+    // Mark the extracted copy, then re-run: an unconditional re-extract would
+    // overwrite the marker.
+    let vmlinuz = cache.vmlinuz(KVER).unwrap();
+    fs::write(&vmlinuz, b"MARKER").unwrap();
+    cache.materialize(KVER).unwrap();
+    assert_eq!(fs::read(&vmlinuz).unwrap(), b"MARKER", "second materialize must be a no-op");
+}
+
+#[test]
+fn is_mounted_is_false_before_extraction() {
+    let dir = TempDir::new().unwrap();
+    let m = ExtractMounter::default();
+    assert!(!m.is_mounted(&dir.path().join("nothing-here")).unwrap());
+    assert!(!m.is_mounted(dir.path()).unwrap(), "an empty dir holds no extracted kernel");
+}
+
+/// Serving modules needs a running system. Offline the request is a caller
+/// mistake, and a silent success would leave an empty /lib/modules/<kver> that
+/// only shows up as a boot failure.
+#[test]
+fn bind_refuses_offline() {
+    let dir = TempDir::new().unwrap();
+    let mut m = ExtractMounter::default();
+    let err = m.bind(&dir.path().join("from"), &dir.path().join("to")).unwrap_err();
+    assert!(err.to_string().contains("running system"), "unexpected error: {err}");
+}
+
+#[test]
+fn a_missing_extractor_is_an_error_not_a_silent_skip() {
+    let dir = TempDir::new().unwrap();
+    let mut m = ExtractMounter::default().with_extractor("definitely-not-a-real-extractor");
+    assert!(m.mount_erofs(&dir.path().join("x.erofs"), &dir.path().join("mnt")).is_err());
+}

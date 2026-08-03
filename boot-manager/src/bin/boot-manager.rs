@@ -18,15 +18,17 @@ use std::process::ExitCode;
 use boot_manager::config::{Config, InitrdTier};
 use boot_manager::journal::BootJournal;
 use boot_manager::var_journal::VarJournal;
+use boot_manager::var_journal::RunningSource;
 use boot_manager::{
-    mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault, HostInitrd,
-    InitrdBackend, Manager, NoInitrd, RetentionConfig, SystemMounter, SystemdBootConfig,
-    SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
+    mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault, ExtractMounter,
+    HostInitrd, InitrdBackend, Manager, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
+    SystemdBootConfig, SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
 };
 
 const DEFAULT_STATE: &str = "/var/lib/boot-manager";
 const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
 const DEFAULT_CONFIG: &str = "/etc/boot-manager.toml";
+const USR_DEFAULT: &str = UsrKernelSource::DEFAULT_DIR;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -51,10 +53,19 @@ fn usage() {
         "boot-manager -- kernel and boot-entry custody
 
 usage:
-  boot-manager update [--config <path>] [--state <dir>]
+  boot-manager update [--config <path>] [--state <dir>] [--usr <dir>]
+                      [--offline]
       Reconcile the boot menu to the keep-set: import kept kernels from
       /usr into the cache and ESP, reap the rest. <path> defaults to
-      {DEFAULT_CONFIG}, <dir> to {DEFAULT_STATE}.
+      {DEFAULT_CONFIG}, <dir> to {DEFAULT_STATE}, --usr to
+      {USR_DEFAULT}.
+
+      --offline is the image-build pass: no running kernel, so the
+      keep-set is ensured and nothing is reaped, and the kernel is read
+      out of its erofs with fsck.erofs instead of loop-mounted (which a
+      user namespace cannot do). Point --usr, --state and the config's
+      boot_root into the tree being composed; entry_token and cmdline
+      must be set in the config, since the host's are not the image's.
 
   boot-manager mount-modules [--state <dir>] [--modules-root <dir>]
       Serve the running kernel's modules from the cache at
@@ -136,11 +147,15 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     let mut state = DEFAULT_STATE.to_string();
     let mut config_path = DEFAULT_CONFIG.to_string();
     let mut config_explicit = false;
+    let mut usr = UsrKernelSource::DEFAULT_DIR.to_string();
+    let mut offline = false;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--state" => state = next_value(&mut it, "--state")?,
+            "--usr" => usr = next_value(&mut it, "--usr")?,
+            "--offline" => offline = true,
             "--config" => {
                 config_path = next_value(&mut it, "--config")?;
                 config_explicit = true;
@@ -153,19 +168,42 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
 
     // entry_token and cmdline fall back to the kernel-install locations when the
     // config omits them; both are required for a bootable entry.
-    let entry_token = cfg
-        .entry_token
-        .clone()
-        .or_else(|| read_trim("/etc/machine-id"))
-        .ok_or("no entry_token in config and /etc/machine-id is missing or empty")?;
-    let cmdline = cfg
-        .cmdline
-        .clone()
-        .or_else(|| read_trim("/etc/kernel/cmdline"))
-        .ok_or("no cmdline in config and /etc/kernel/cmdline is missing or empty")?;
+    //
+    // Offline there is no fallback, and that is a safety property rather than an
+    // omission: /etc/machine-id and /etc/kernel/cmdline would be the BUILD
+    // HOST's, so a silent fallback bakes the builder's identity and root= into
+    // somebody else's image. An image builder knows both values; make it say so.
+    let (entry_token, cmdline) = if offline {
+        (
+            cfg.entry_token.clone().ok_or(
+                "--offline needs entry_token in the config; the host's /etc/machine-id is not the image's",
+            )?,
+            cfg.cmdline.clone().ok_or(
+                "--offline needs cmdline in the config; the host's /etc/kernel/cmdline is not the image's",
+            )?,
+        )
+    } else {
+        (
+            cfg.entry_token
+                .clone()
+                .or_else(|| read_trim("/etc/machine-id"))
+                .ok_or("no entry_token in config and /etc/machine-id is missing or empty")?,
+            cfg.cmdline
+                .clone()
+                .or_else(|| read_trim("/etc/kernel/cmdline"))
+                .ok_or("no cmdline in config and /etc/kernel/cmdline is missing or empty")?,
+        )
+    };
 
-    let source = UsrKernelSource::new(UsrKernelSource::DEFAULT_DIR);
-    let cache = VarKernelCache::new(state.clone(), SystemMounter::default());
+    let source = UsrKernelSource::new(&usr);
+    let mounter = if offline {
+        MounterBackend::Extract(ExtractMounter::default())
+    } else {
+        MounterBackend::System(SystemMounter::default())
+    };
+    let cache = VarKernelCache::new(state.clone(), mounter);
+    // EfiVarEntryDefault is constructed but never reached offline: the manager
+    // only touches the saved default when a running kernel is known.
     let esp = SystemdBootEsp::new(
         SystemdBootConfig {
             boot_root: cfg.boot_root.clone(),
@@ -177,6 +215,8 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     );
     let initrd = build_initrd(&cfg, &state);
     let journal = VarJournal::new(state.clone());
+    // No running kernel at build time -- ensure the keep-set, never reap.
+    let journal = if offline { journal.with_running(RunningSource::Absent) } else { journal };
 
     let mut mgr =
         Manager::new(source, cache, esp, initrd, journal, RetentionConfig { extra: cfg.extra });

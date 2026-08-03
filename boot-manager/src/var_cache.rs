@@ -261,6 +261,142 @@ fn run(cmd: &mut Command) -> Result<(), Error> {
     Ok(())
 }
 
+// --- compose-time extract backend -------------------------------------------
+
+/// [`Mounter`] for a build-time `update`, where mounting is unavailable.
+///
+/// An image builder composes a root filesystem as an unprivileged user (urlinux
+/// runs its composer inside a user namespace), and `mount -t erofs -o loop`
+/// needs real privilege: loop devices and erofs are not among the filesystem
+/// types a user namespace may mount. So the compose pass reads what it needs
+/// OUT of the image with `fsck.erofs --extract` instead. `docs/DESIGN.md`
+/// section 9 anticipates exactly this ("reading `vmlinuz` out of an image may
+/// need an unprivileged erofs extractor rather than a mount").
+///
+/// **This materializes less than a mount does, deliberately.** It extracts
+/// `vmlinuz` and nothing else, because that is all the ESP write consumes; a
+/// full extraction would unpack the entire depmod'd module tree into the image
+/// being built, duplicating -- uncompressed -- the `image.erofs` sitting beside
+/// it. The module overlay is not assembled at all: there is no running kernel
+/// to serve modules to, and `mount-modules` establishes the real mount on the
+/// first boot.
+///
+/// The consequence is that a compose-time `update` promises a *bootable menu*,
+/// not a fully resident cache. That is the correct division: the entry points
+/// at a kernel whose bytes are on the ESP, and the cache completes itself when
+/// the system first runs. Do not use this backend on a live system.
+#[derive(Debug, Clone)]
+pub struct ExtractMounter {
+    extractor: PathBuf,
+}
+
+impl Default for ExtractMounter {
+    fn default() -> Self {
+        ExtractMounter { extractor: PathBuf::from("fsck.erofs") }
+    }
+}
+
+impl ExtractMounter {
+    /// Override the extractor binary (erofs-utils' `fsck.erofs`).
+    pub fn with_extractor(mut self, path: impl Into<PathBuf>) -> Self {
+        self.extractor = path.into();
+        self
+    }
+}
+
+impl Mounter for ExtractMounter {
+    fn mount_erofs(&mut self, image: &Path, target: &Path) -> Result<(), Error> {
+        mkdir_p(target)?;
+        // With --path naming a single file, --extract is the output FILE rather
+        // than a directory to unpack into.
+        run(Command::new(&self.extractor)
+            .arg(format!("--extract={}", target.join("vmlinuz").display()))
+            .arg("--path=/vmlinuz")
+            .arg("--overwrite")
+            .arg("--no-preserve-owner")
+            .arg(image))?;
+        if !target.join("vmlinuz").exists() {
+            return Err(Error::Store(format!(
+                "{} extracted no vmlinuz from {}",
+                self.extractor.display(),
+                image.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// No lower tree was extracted, so there is nothing to stack. The mount
+    /// point is created so `modules_dir()` resolves to a real path for anything
+    /// that only inspects it; an initrd tier that reads modules out of it will
+    /// find it empty, which is why the compose pass runs the `none` tier.
+    fn mount_overlay(&mut self, _lower: &Path, _upper: &Path, _work: &Path, target: &Path) -> Result<(), Error> {
+        mkdir_p(target)
+    }
+
+    fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
+        Err(Error::Store(format!(
+            "compose-time backend cannot bind {} onto {}: serving modules needs a running system",
+            source.display(),
+            target.display()
+        )))
+    }
+
+    /// Nothing was mounted, so there is nothing to release. The extracted bytes
+    /// are ordinary files; `evict` removes them with the rest of the cache dir.
+    fn unmount(&mut self, _target: &Path) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// "Already materialized", which for this backend means the extraction
+    /// already happened -- what makes a repeated compose pass a no-op.
+    fn is_mounted(&self, target: &Path) -> Result<bool, Error> {
+        Ok(target.join("vmlinuz").exists())
+    }
+}
+
+// --- backend selection ------------------------------------------------------
+
+/// The [`Mounter`] an `update` pass runs with, chosen once at startup so the
+/// manager stays a single concrete type.
+#[derive(Debug)]
+pub enum MounterBackend {
+    System(SystemMounter),
+    Extract(ExtractMounter),
+}
+
+impl Mounter for MounterBackend {
+    fn mount_erofs(&mut self, image: &Path, target: &Path) -> Result<(), Error> {
+        match self {
+            MounterBackend::System(m) => m.mount_erofs(image, target),
+            MounterBackend::Extract(m) => m.mount_erofs(image, target),
+        }
+    }
+    fn mount_overlay(&mut self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<(), Error> {
+        match self {
+            MounterBackend::System(m) => m.mount_overlay(lower, upper, work, target),
+            MounterBackend::Extract(m) => m.mount_overlay(lower, upper, work, target),
+        }
+    }
+    fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
+        match self {
+            MounterBackend::System(m) => m.bind(source, target),
+            MounterBackend::Extract(m) => m.bind(source, target),
+        }
+    }
+    fn unmount(&mut self, target: &Path) -> Result<(), Error> {
+        match self {
+            MounterBackend::System(m) => m.unmount(target),
+            MounterBackend::Extract(m) => m.unmount(target),
+        }
+    }
+    fn is_mounted(&self, target: &Path) -> Result<bool, Error> {
+        match self {
+            MounterBackend::System(m) => m.is_mounted(target),
+            MounterBackend::Extract(m) => m.is_mounted(target),
+        }
+    }
+}
+
 // --- in-memory mount backend ------------------------------------------------
 
 /// [`Mounter`] for tests and dry runs: records the mount set in memory and

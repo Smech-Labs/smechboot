@@ -273,10 +273,29 @@ streaming copy and N bounds real disk use. Either way the same X cap applies.
   how it composes for the running kernel specifically. (The model -- read-only
   erofs lower + writable overlay upper, owned by the cache -- is settled, section
   4; only the unit/generator plumbing is open.)
-- Compose-time materialization: at a build-time `update` (running kernel absent),
-  loop-mounting may be unavailable, so reading `vmlinuz` out of an image may need
-  an unprivileged erofs extractor rather than a mount. Backend detail behind the
-  `KernelCache` seam.
+- ~~Compose-time materialization~~ **settled 2026-08-03.** At a build-time
+  `update` (running kernel absent) loop-mounting is unavailable -- an image
+  builder composes unprivileged, and neither loop devices nor erofs are mountable
+  from a user namespace -- so `ExtractMounter` reads `vmlinuz` out of the image
+  with `fsck.erofs --extract`. It sits behind the `Mounter` seam rather than
+  `KernelCache`, which turned out to be the narrower cut: the cache's copy-out,
+  layout and metadata are already unprivileged, and only the two mount calls
+  needed replacing. `boot-manager update --offline` selects it, together with
+  `RunningSource::Absent`; `--usr` points discovery at the tree being composed.
+
+  It materializes *less* than a mount: `vmlinuz` only, and no module overlay.
+  Unpacking the depmod'd module tree would duplicate -- uncompressed -- the
+  `image.erofs` imported beside it, and there is no running kernel to serve
+  modules to; `mount-modules` establishes the real tree on the first boot. So a
+  compose-time `update` promises a bootable *menu*, and the cache completes
+  itself when the system first runs. Cost of the split: the extracted `vmlinuz`
+  (~16 MiB) stays in the cache dir, shadowed by the erofs mount from first boot
+  onward, in exchange for making a repeated compose pass a no-op.
+
+  Offline never sets a saved default -- the manager only touches it when a
+  running kernel is known -- so `loader.conf` keeps `default @saved` and
+  systemd-boot falls through to its own ordering. With a single seeded entry
+  that is unambiguous.
 
 ## 10. Relationship to the host distribution
 

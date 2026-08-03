@@ -33,7 +33,9 @@ pub use systemd_boot::{
     EfiVarEntryDefault, EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp,
 };
 pub use usr_source::UsrKernelSource;
-pub use var_cache::{MemoryMounter, Mounter, SystemMounter, VarKernelCache};
+pub use var_cache::{
+    ExtractMounter, MemoryMounter, Mounter, MounterBackend, SystemMounter, VarKernelCache,
+};
 pub use var_journal::{RunningSource, VarJournal};
 pub use policy::{compute_keep_set, Keep, KeepDecision, KeepReason, RetentionConfig};
 pub use runtime::{mount_running_modules, running_kver, MountReport, MODULES_ROOT};
