@@ -23,6 +23,9 @@ pub mod usr_source;
 pub mod var_cache;
 pub mod var_journal;
 
+/// This crate's version, as declared in `Cargo.toml` -- what `--version` prints.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub use config::{Config, InitrdConfig, InitrdTier};
 pub use host_initrd::{CommandGenerator, Generator, HostInitrd, MemoryGenerator};
 pub use initrd::{InitrdArtifact, InitrdBackend, InitrdProvider, NoInitrd};

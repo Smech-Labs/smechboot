@@ -23,6 +23,7 @@ use boot_manager::{
     mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault, ExtractMounter,
     HostInitrd, InitrdBackend, Manager, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
     SystemdBootConfig, SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
+    VERSION,
 };
 
 const DEFAULT_STATE: &str = "/var/lib/boot-manager";
@@ -40,6 +41,10 @@ fn main() -> ExitCode {
             usage();
             ExitCode::SUCCESS
         }
+        Some("-V" | "--version" | "version") => {
+            println!("boot-manager {VERSION}");
+            ExitCode::SUCCESS
+        }
         Some(other) => {
             eprintln!("boot-manager: unknown subcommand {other:?}\n");
             usage();
@@ -50,7 +55,7 @@ fn main() -> ExitCode {
 
 fn usage() {
     eprintln!(
-        "boot-manager -- kernel and boot-entry custody
+        "boot-manager {VERSION} -- kernel and boot-entry custody
 
 usage:
   boot-manager update [--config <path>] [--state <dir>] [--usr <dir>]
@@ -72,7 +77,10 @@ usage:
       <dir>/<kver> (default {MODULES_ROOT}). Idempotent.
 
   boot-manager report-booted [<kver>] [--state <dir>]
-      Mark a kernel (default: the running one) as successfully booted."
+      Mark a kernel (default: the running one) as successfully booted.
+
+  boot-manager --version
+      Print the version and exit."
     );
 }
 
