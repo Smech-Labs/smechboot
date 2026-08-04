@@ -14,6 +14,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::journal::BootJournal;
+use crate::vlog;
 use crate::Error;
 
 /// Where the running kver comes from.
@@ -92,6 +93,7 @@ impl BootJournal for VarJournal {
         let dir = self.booted_dir();
         fs::create_dir_all(&dir).map_err(|e| Error::Journal(format!("mkdir {}: {e}", dir.display())))?;
         let marker = self.marker(kver);
+        vlog!("journal: marker {}", marker.display());
         // Existence is the signal; writing the kver makes the file self-describing.
         // Idempotent: re-marking an already-good kver is a harmless overwrite.
         crate::atomic::write(&marker, format!("{kver}\n").as_bytes())

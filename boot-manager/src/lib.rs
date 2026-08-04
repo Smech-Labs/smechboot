@@ -22,6 +22,7 @@ pub mod systemd_boot;
 pub mod usr_source;
 pub mod var_cache;
 pub mod var_journal;
+pub mod verbose;
 
 /// This crate's version, as declared in `Cargo.toml` -- what `--version` prints.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

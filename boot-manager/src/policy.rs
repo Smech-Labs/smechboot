@@ -34,6 +34,17 @@ pub enum KeepReason {
     Extra,
 }
 
+impl std::fmt::Display for KeepReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            KeepReason::Running => "running",
+            KeepReason::Tip => "tip",
+            KeepReason::LastGood => "last-good",
+            KeepReason::Extra => "extra",
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Keep<'a> {
     pub kernel: &'a Kernel,

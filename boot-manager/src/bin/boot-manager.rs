@@ -19,6 +19,7 @@ use boot_manager::config::{Config, InitrdTier};
 use boot_manager::journal::BootJournal;
 use boot_manager::var_journal::VarJournal;
 use boot_manager::var_journal::RunningSource;
+use boot_manager::vlog;
 use boot_manager::{
     mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault, ExtractMounter,
     HostInitrd, InitrdBackend, Manager, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
@@ -32,7 +33,14 @@ const DEFAULT_CONFIG: &str = "/etc/boot-manager.toml";
 const USR_DEFAULT: &str = UsrKernelSource::DEFAULT_DIR;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    // -v is global, so it is stripped wherever it appears: `boot-manager -v
+    // update` and `boot-manager update -v` are the same invocation, and no
+    // subcommand parser has to know about it.
+    let mut args: Vec<String> = std::env::args().collect();
+    let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
+    args.retain(|a| a != "-v" && a != "--verbose");
+    boot_manager::verbose::set(verbose);
+
     match args.get(1).map(String::as_str) {
         Some("update") => update(&args[2..]),
         Some("mount-modules") => mount_modules(&args[2..]),
@@ -80,7 +88,13 @@ usage:
       Mark a kernel (default: the running one) as successfully booted.
 
   boot-manager --version
-      Print the version and exit."
+      Print the version and exit.
+
+global:
+  -v, --verbose   Trace what is being done -- every kernel found, why each
+                  is kept or reaped, and each copy, mount, ESP write and
+                  command run. Goes to stderr; accepted anywhere in the
+                  command line."
     );
 }
 
@@ -118,6 +132,8 @@ fn mount_modules(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    vlog!("boot-manager {VERSION}");
+    vlog!("state: {state}, running: {kver}");
     let mut cache = VarKernelCache::new(state, SystemMounter::default());
     let mut mounter = SystemMounter::default();
     match mount_running_modules(&mut cache, &mut mounter, &kver, Path::new(&modules_root)) {
@@ -172,7 +188,15 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
         }
     }
 
+    vlog!("boot-manager {VERSION}");
+    vlog!("mode:  {}", if offline { "offline (compose-time)" } else { "live" });
+    vlog!("state: {state}");
+    vlog!("usr:   {usr}");
+
     let cfg = load_config(&config_path, config_explicit)?;
+    vlog!("boot_root: {}", cfg.boot_root.display());
+    vlog!("timeout: {}s, extra: {}", cfg.timeout, cfg.extra);
+    vlog!("initrd tier: {}", cfg.initrd.tier);
 
     // entry_token and cmdline fall back to the kernel-install locations when the
     // config omits them; both are required for a bootable entry.
@@ -202,6 +226,9 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
                 .ok_or("no cmdline in config and /etc/kernel/cmdline is missing or empty")?,
         )
     };
+
+    vlog!("entry_token: {entry_token}");
+    vlog!("cmdline: {cmdline}");
 
     let source = UsrKernelSource::new(&usr);
     let mounter = if offline {
@@ -245,7 +272,10 @@ fn build_initrd(cfg: &Config, state: &str) -> InitrdBackend<CommandGenerator> {
 
 fn load_config(path: &str, explicit: bool) -> Result<Config, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => Config::parse(&text).map_err(|e| format!("{path}: {e}")),
+        Ok(text) => {
+            vlog!("config: {path}");
+            Config::parse(&text).map_err(|e| format!("{path}: {e}"))
+        }
         // A missing default config is fine (all-defaults); a missing *named* one
         // is a mistake worth stopping for.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => {
@@ -326,6 +356,7 @@ fn report_booted(args: &[String]) -> ExitCode {
         },
     };
 
+    vlog!("boot-manager {VERSION}");
     match journal.report_booted(&kver) {
         Ok(()) => {
             println!("marked {kver} booted-ok");

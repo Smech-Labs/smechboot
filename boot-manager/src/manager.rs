@@ -7,6 +7,7 @@ use crate::initrd::InitrdProvider;
 use crate::journal::BootJournal;
 use crate::policy::{compute_keep_set, KeepReason, RetentionConfig};
 use crate::store::{KernelCache, KernelSource};
+use crate::vlog;
 use crate::Error;
 
 #[derive(Debug, Default, Clone)]
@@ -49,21 +50,39 @@ where
         // candidate set is the union of both, deduplicated by kver.
         let cached_kernels = self.cache.list()?;
         let cached: BTreeSet<String> = cached_kernels.iter().map(|k| k.kver.clone()).collect();
+        vlog!("cache: {}", list_or_none(cached.iter().map(String::as_str)));
         let mut known: BTreeMap<String, _> = BTreeMap::new();
         for k in cached_kernels {
             known.insert(k.kver.clone(), k);
         }
-        for k in self.source.list()? {
+        let from_usr = self.source.list()?;
+        vlog!("usr:   {}", list_or_none(from_usr.iter().map(|k| k.kver.as_str())));
+        for k in from_usr {
             known.entry(k.kver.clone()).or_insert(k);
         }
         let mut kernels: Vec<_> = known.into_values().collect();
         for k in &mut kernels {
             k.booted_ok = self.journal.is_booted_ok(&k.kver)?;
         }
+        vlog!(
+            "booted-ok: {}",
+            list_or_none(kernels.iter().filter(|k| k.booted_ok).map(|k| k.kver.as_str()))
+        );
 
         let running = self.journal.running_kver()?;
+        vlog!("running: {}", running.as_deref().unwrap_or("unknown"));
         let tips = self.source.tips()?;
+        for (ktype, kver) in &tips {
+            vlog!("tip: {ktype} -> {kver}");
+        }
         let decision = compute_keep_set(&kernels, running.as_deref(), &tips, &self.cfg);
+        for keep in &decision.keep {
+            let why: Vec<String> = keep.reasons.iter().map(|r| r.to_string()).collect();
+            vlog!("keep {} ({})", keep.kernel.kver, why.join("+"));
+        }
+        for k in &decision.reap {
+            vlog!("reap {}", k.kver);
+        }
 
         let mut report = UpdateReport::default();
 
@@ -76,7 +95,10 @@ where
                 let arts = self.source.artifacts(kver)?.ok_or_else(|| {
                     Error::Store(format!("{kver} is kept but absent from both the cache and /usr"))
                 })?;
+                vlog!("{kver}: import from {}", arts.image.display());
                 self.cache.import(keep.kernel, &arts)?;
+            } else {
+                vlog!("{kver}: already in the cache");
             }
             // Make every kept kernel fully resident -- the menu is a promise of
             // bootability, so modules (incl. the overlay for custom/DKMS) are
@@ -86,6 +108,10 @@ where
             let vmlinuz = self.cache.vmlinuz(kver)?;
             let modules_dir = self.cache.modules_dir(kver)?;
             let initrd = self.initrd.resolve(keep.kernel, &modules_dir)?;
+            match &initrd {
+                Some(art) => vlog!("{kver}: initrd {}", art.path.display()),
+                None => vlog!("{kver}: no initrd (tier none)"),
+            }
             self.esp.ensure(keep.kernel, &vmlinuz, initrd.as_ref())?;
             report.kept.push(kver.clone());
         }
@@ -101,29 +127,50 @@ where
                 let saved_kept =
                     saved.as_deref().is_some_and(|d| decision.keep.iter().any(|kp| kp.kernel.kver == d));
                 if saved_kept {
+                    vlog!("default: keeping the saved pick {}", saved.as_deref().unwrap_or("--"));
                     report.default = saved;
                 } else if let Some(def) = decision
                     .keep
                     .iter()
                     .find(|kp| kp.kernel.ktype == t && kp.reasons.contains(&KeepReason::Tip))
                 {
+                    vlog!(
+                        "default: {} was {}; seeding the {t} tip {}",
+                        if saved.is_some() { "saved pick reaped" } else { "unset" },
+                        saved.as_deref().unwrap_or("--"),
+                        def.kernel.kver
+                    );
                     self.esp.set_default(def.kernel)?;
                     report.default = Some(def.kernel.kver.clone());
+                } else {
+                    vlog!("default: no kept {t} tip to seed from; leaving it alone");
                 }
             }
         }
 
         if running.is_none() {
+            vlog!("running kernel unknown: skipping the reap entirely");
             report.gc_skipped = true;
             return Ok(report);
         }
 
         for k in &decision.reap {
+            vlog!("{}: removing from the ESP and evicting from the cache", k.kver);
             self.esp.remove(k)?;
             self.cache.evict(&k.kver)?;
             report.reaped.push(k.kver.clone());
         }
 
         Ok(report)
+    }
+}
+
+/// Comma-joined kvers for trace, or `--` when there are none.
+fn list_or_none<'a>(items: impl Iterator<Item = &'a str>) -> String {
+    let joined = items.collect::<Vec<_>>().join(", ");
+    if joined.is_empty() {
+        "--".to_string()
+    } else {
+        joined
     }
 }

@@ -29,6 +29,7 @@ use std::process::Command;
 use crate::kernel::Kernel;
 use crate::meta;
 use crate::store::{KernelArtifacts, KernelCache};
+use crate::vlog;
 use crate::Error;
 
 /// The privileged mount operations, factored out so the cache itself is pure
@@ -133,11 +134,15 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         // reflink here; a plain byte-copy is the always-correct baseline.)
         let dst = self.image_erofs(kver);
         if !dst.exists() {
+            vlog!("copy {} -> {}", from.image.display(), dst.display());
             copy(&from.image, &dst)?;
+        } else {
+            vlog!("copy skipped, {} is already there", dst.display());
         }
         if let Some(devel) = &from.devel {
             let dst = self.devel_erofs(kver);
             if !dst.exists() {
+                vlog!("copy {} -> {}", devel.display(), dst.display());
                 copy(devel, &dst)?;
             }
         }
@@ -162,10 +167,16 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         }
 
         if !self.mounter.is_mounted(&image_mnt)? {
+            vlog!("materialize {kver}: image -> {}", image_mnt.display());
             self.mounter.mount_erofs(&image, &image_mnt)?;
+        } else {
+            vlog!("materialize {kver}: image already at {}", image_mnt.display());
         }
         if !self.mounter.is_mounted(&modules_mnt)? {
+            vlog!("materialize {kver}: overlay -> {}", modules_mnt.display());
             self.mounter.mount_overlay(&self.lower_modules(kver), &upper, &work, &modules_mnt)?;
+        } else {
+            vlog!("materialize {kver}: overlay already at {}", modules_mnt.display());
         }
         Ok(())
     }
@@ -176,12 +187,15 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         // so the overlay must go before the image.
         let modules_mnt = self.modules_mnt(kver);
         if self.mounter.is_mounted(&modules_mnt)? {
+            vlog!("umount {}", modules_mnt.display());
             self.mounter.unmount(&modules_mnt)?;
         }
         let image_mnt = self.image_mnt(kver);
         if self.mounter.is_mounted(&image_mnt)? {
+            vlog!("umount {}", image_mnt.display());
             self.mounter.unmount(&image_mnt)?;
         }
+        vlog!("rm -r {}", self.kdir(kver).display());
         remove_dir_idem(&self.kdir(kver))
     }
 
@@ -254,11 +268,23 @@ impl Mounter for SystemMounter {
 }
 
 fn run(cmd: &mut Command) -> Result<(), Error> {
+    vlog!("exec {}", cmdline(cmd));
     let status = cmd.status().map_err(|e| Error::Store(format!("spawn {:?}: {e}", cmd.get_program())))?;
     if !status.success() {
         return Err(Error::Store(format!("{:?} failed: {status}", cmd.get_program())));
     }
     Ok(())
+}
+
+/// The argv as a shell-ish one-liner, for trace. Not quoted for re-execution --
+/// these argvs hold paths we generated, which carry no spaces.
+fn cmdline(cmd: &Command) -> String {
+    let mut out = cmd.get_program().to_string_lossy().into_owned();
+    for arg in cmd.get_args() {
+        out.push(' ');
+        out.push_str(&arg.to_string_lossy());
+    }
+    out
 }
 
 // --- compose-time extract backend -------------------------------------------

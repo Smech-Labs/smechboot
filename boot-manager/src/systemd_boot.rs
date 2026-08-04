@@ -33,6 +33,7 @@ use std::process::Command;
 use crate::esp::EspWriter;
 use crate::initrd::InitrdArtifact;
 use crate::kernel::Kernel;
+use crate::vlog;
 use crate::Error;
 
 /// systemd-boot loader GUID, for the `LoaderEntryDefault` EFI variable.
@@ -140,26 +141,40 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
         // content; no recopy needed when the destination is already present.
         let dst_linux = dir.join("linux");
         if !dst_linux.exists() {
+            vlog!("esp: copy {} -> {}", vmlinuz.display(), dst_linux.display());
             copy(vmlinuz, &dst_linux)?;
+        } else {
+            vlog!("esp: {} is already there", dst_linux.display());
         }
         let dst_initrd = dir.join("initrd");
         match initrd {
-            Some(art) if !dst_initrd.exists() => copy(&art.path, &dst_initrd)?,
-            Some(_) => {}
+            Some(art) if !dst_initrd.exists() => {
+                vlog!("esp: copy {} -> {}", art.path.display(), dst_initrd.display());
+                copy(&art.path, &dst_initrd)?
+            }
+            Some(_) => vlog!("esp: {} is already there", dst_initrd.display()),
             // No-initrd tier: clear a copy left by a prior tiered config so the
             // entry never points at a dead file.
-            None => remove_file_idem(&dst_initrd)?,
+            None => {
+                if dst_initrd.exists() {
+                    vlog!("esp: rm {} (no-initrd tier)", dst_initrd.display());
+                }
+                remove_file_idem(&dst_initrd)?
+            }
         }
 
         let entry = self.entry_path(kver);
         mkdir_p(entry.parent().unwrap())?;
+        vlog!("esp: entry {}", entry.display());
         write_if_changed(&entry, self.entry_contents(kernel, initrd.is_some()).as_bytes())?;
 
         self.ensure_loader_conf()
     }
 
     fn remove(&mut self, kernel: &Kernel) -> Result<(), Error> {
+        vlog!("esp: rm {}", self.entry_path(&kernel.kver).display());
         remove_file_idem(&self.entry_path(&kernel.kver))?;
+        vlog!("esp: rm -r {}", self.kernel_dir(&kernel.kver).display());
         remove_dir_idem(&self.kernel_dir(&kernel.kver))
     }
 
@@ -169,6 +184,7 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
 
     fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error> {
         let id = self.entry_id(&kernel.kver);
+        vlog!("esp: saved default -> {id}");
         self.default.set(&id)
     }
 }
@@ -228,6 +244,7 @@ impl EntryDefault for EfiVarEntryDefault {
     }
 
     fn set(&mut self, entry_id: &str) -> Result<(), Error> {
+        vlog!("exec bootctl set-default {entry_id}");
         let status = Command::new("bootctl")
             .arg("set-default")
             .arg(entry_id)

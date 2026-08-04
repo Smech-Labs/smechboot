@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::store::KernelCache;
 use crate::var_cache::Mounter;
+use crate::vlog;
 use crate::Error;
 
 /// Where the kernel and its userspace look for modules. Not `/usr/lib/modules`:
@@ -55,6 +56,7 @@ where
 {
     let target = modules_root.join(kver);
     if mounter.is_mounted(&target)? {
+        vlog!("{} is already a mount point", target.display());
         return Ok(MountReport { kver: kver.to_string(), target, mounted: false });
     }
 
@@ -65,6 +67,7 @@ where
 
     std::fs::create_dir_all(&target)
         .map_err(|e| Error::Store(format!("mkdir {}: {e}", target.display())))?;
+    vlog!("bind {} -> {}", source.display(), target.display());
     mounter.bind(&source, &target)?;
     Ok(MountReport { kver: kver.to_string(), target, mounted: true })
 }

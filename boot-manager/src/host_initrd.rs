@@ -19,6 +19,7 @@ use std::process::Command;
 
 use crate::initrd::{InitrdArtifact, InitrdProvider};
 use crate::kernel::Kernel;
+use crate::vlog;
 use crate::Error;
 
 /// Runs a fully-substituted generator argv. The command must create the initrd
@@ -75,6 +76,7 @@ impl<G: Generator> InitrdProvider for HostInitrd<G> {
 
         // Cache hit: an initrd for this exact (kver, template) already exists.
         if out.exists() {
+            vlog!("initrd: cache hit {}", out.display());
             return Ok(Some(InitrdArtifact { path: out, key }));
         }
 
@@ -84,11 +86,13 @@ impl<G: Generator> InitrdProvider for HostInitrd<G> {
         for entry in fs::read_dir(&kdir).map_err(|e| Error::Initrd(format!("read {}: {e}", kdir.display())))? {
             let path = entry.map_err(|e| Error::Initrd(format!("read {}: {e}", kdir.display())))?.path();
             if path != out {
+                vlog!("initrd: rm superseded {}", path.display());
                 let _ = fs::remove_file(&path);
             }
         }
 
         let argv = self.substitute(kver, modules_dir, &out);
+        vlog!("initrd: generating {} with: {}", out.display(), argv.join(" "));
         self.generator.generate(&argv, &out)?;
         if !out.exists() {
             return Err(Error::Initrd(format!(
