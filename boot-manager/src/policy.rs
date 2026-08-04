@@ -101,7 +101,7 @@ pub fn compute_keep_set<'a>(
     }
     for group in by_type.values_mut() {
         group.retain(|k| k.booted_ok);
-        group.sort_by(|a, b| b.release.cmp(&a.release));
+        group.sort_by_key(|k| std::cmp::Reverse(k.release));
         for (i, k) in group.iter().enumerate() {
             match i {
                 0 => add(&k.kver, KeepReason::LastGood),
