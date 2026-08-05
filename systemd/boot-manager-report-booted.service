@@ -1,5 +1,6 @@
 [Unit]
 Description=Record the running kernel as successfully booted
+Documentation=man:boot-manager(8) man:boot-manager.toml(5)
 Documentation=https://foo-projects.org/boot-manager
 # boot-complete.target is reached only once the boot has been assessed good
 # (systemd's boot-assessment / boot-counting). Ordering and binding after it is

@@ -1,5 +1,6 @@
 [Unit]
 Description=Serve the running kernel's modules from the boot-manager cache
+Documentation=man:boot-manager(8) man:boot-manager.toml(5)
 Documentation=https://foo-projects.org/boot-manager
 # `boot-manager update` materializes every kept kernel -- image mounted
 # read-only, writable overlay stacked over its lib/modules/<kver>. Those are
