@@ -15,6 +15,7 @@ VERSION := $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 PREFIX  ?= /usr
 BINDIR  ?= $(PREFIX)/bin
 UNITDIR ?= $(PREFIX)/lib/systemd/system
+MANDIR  ?= $(PREFIX)/share/man
 DOCDIR  ?= $(PREFIX)/share/doc/$(NAME)
 
 CARGO   ?= cargo
@@ -22,7 +23,7 @@ INSTALL ?= install
 DISTDIR ?= dist
 TARBALL := $(DISTDIR)/$(NAME)-$(VERSION).tar.zst
 
-.PHONY: all build test clippy clean install dist distcheck \
+.PHONY: all build test clippy clean install man dist distcheck \
         tag bump version version-check help
 
 all: build
@@ -50,8 +51,15 @@ install: build
 	for unit in systemd/*.service; do \
 		$(INSTALL) -D -m 0644 $$unit $(DESTDIR)$(UNITDIR)/$${unit#systemd/} || exit 1; \
 	done
+	$(INSTALL) -D -m 0644 man/$(NAME).8 $(DESTDIR)$(MANDIR)/man8/$(NAME).8
+	$(INSTALL) -D -m 0644 man/$(NAME).toml.5 $(DESTDIR)$(MANDIR)/man5/$(NAME).toml.5
 	$(INSTALL) -D -m 0644 README.md $(DESTDIR)$(DOCDIR)/README.md
 	$(INSTALL) -D -m 0644 COPYING $(DESTDIR)$(DOCDIR)/COPYING
+
+# Read them before installing them. `cargo test` checks that the pages agree
+# with the parser and the CLI; this checks they still read like man pages.
+man:
+	@for page in man/*.[0-9]; do man -l $$page || exit 1; done
 
 # --- release ----------------------------------------------------------------
 
@@ -123,7 +131,8 @@ help:
 	@echo "  build          cargo build --release"
 	@echo "  test           cargo test --workspace"
 	@echo "  clippy         lint, warnings as errors"
-	@echo "  install        DESTDIR/PREFIX install: binary, systemd units, docs"
+	@echo "  install        DESTDIR/PREFIX install: binary, units, man pages, docs"
+	@echo "  man            render both man pages to a terminal"
 	@echo "  version        print the manifest version"
 	@echo "  version-check  assert the built binary agrees with the manifest"
 	@echo "  bump NEW=x.y.z bump the workspace version and commit it"

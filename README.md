@@ -25,8 +25,10 @@ Full design: [docs/DESIGN.md](docs/DESIGN.md).
 ## Layout
 
 ```
-boot-manager/   library: policy core + mechanism seams
+boot-manager/    library: policy core + mechanism seams
 docs/DESIGN.md   the plan
+man/             boot-manager(8), boot-manager.toml(5)
+systemd/         the per-boot units
 ```
 
 ## Build
@@ -38,6 +40,17 @@ cargo test  --workspace
 
 `boot-manager --version` reports the build; `-v` on any subcommand traces
 what it is doing (to stderr, leaving the report on stdout untouched).
+
+## Documentation
+
+```
+man/boot-manager.8        the command
+man/boot-manager.toml.5   /etc/boot-manager.toml, the per-system config
+```
+
+Read them before installing with `make man`. Both are installed by
+`make install`; `docs/DESIGN.md` and `docs/KERNEL-PACKAGE-CONTRACT.md` carry
+the plan and the kernel-package layout they assume.
 
 ## Install and release
 
