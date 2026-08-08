@@ -5,6 +5,9 @@
 //! parser, so an example that would not actually load is a test failure rather
 //! than a bug report -- and every key and tier the parser accepts must appear
 //! in the page, so a new setting cannot land undocumented.
+//!
+//! These read the markdown, which is what a person edits; `make man-check`
+//! covers the other half, that the committed roff still matches the markdown.
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,36 +16,30 @@ use boot_manager::Config;
 
 fn man(page: &str) -> String {
     // tests run with CARGO_MANIFEST_DIR = <repo>/boot-manager; man/ is a sibling.
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../man").join(page);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../man").join(format!("{page}.md"));
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-/// Roff renders `\-` as a plain hyphen; strip the escape so what we test is
-/// what the reader would type.
-fn unescape(text: &str) -> String {
-    text.replace("\\-", "-")
-}
-
-/// The `.nf`/`.fi` display blocks -- the examples as the page presents them.
+/// The fenced ```toml blocks -- the examples as the page presents them.
 fn examples(page: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current: Option<Vec<&str>> = None;
     for line in page.lines() {
-        match line.trim() {
-            ".nf" => current = Some(Vec::new()),
-            ".fi" => {
-                if let Some(lines) = current.take() {
-                    out.push(unescape(&lines.join("\n")));
-                }
-            }
-            _ => {
-                if let Some(lines) = &mut current {
-                    lines.push(line);
-                }
-            }
+        match (line.trim(), &mut current) {
+            ("```toml", None) => current = Some(Vec::new()),
+            ("```", Some(_)) => out.push(current.take().unwrap().join("\n")),
+            (_, Some(lines)) => lines.push(line),
+            _ => {}
         }
     }
     out
+}
+
+/// Does the page open a definition-list entry for `term`? Terms are a line of
+/// their own, either bare (`` `none` ``) or followed by an argument type
+/// (`` `timeout` *integer* ``).
+fn defines(page: &str, term: &str) -> bool {
+    page.lines().map(str::trim).any(|l| l == term || l.starts_with(&format!("{term} ")))
 }
 
 #[test]
@@ -78,10 +75,10 @@ fn every_setting_the_parser_accepts_is_documented() {
     // Keys and tiers from config::Config::parse. Adding one there without a
     // paragraph here trips this.
     for key in ["boot_root", "entry_token", "cmdline", "timeout", "extra", "tier", "template"] {
-        assert!(page.contains(key), "boot-manager.toml(5) does not document {key:?}");
+        assert!(defines(&page, &format!("`{key}`")), "boot-manager.toml(5) does not document {key:?}");
     }
     for tier in ["none", "host", "thin"] {
-        assert!(page.contains(&format!("\n.B {tier}\n")), "tier {tier:?} has no entry");
+        assert!(defines(&page, &format!("`{tier}`")), "tier {tier:?} has no entry");
     }
     for placeholder in ["{kver}", "{modules_dir}", "{output}"] {
         assert!(page.contains(placeholder), "template placeholder {placeholder} undocumented");
@@ -90,7 +87,7 @@ fn every_setting_the_parser_accepts_is_documented() {
 
 #[test]
 fn every_cli_flag_is_documented() {
-    let page = unescape(&man("boot-manager.8"));
+    let page = man("boot-manager.8");
     for flag in ["--config", "--state", "--usr", "--offline", "--modules-root", "--verbose", "--version"] {
         assert!(page.contains(flag), "boot-manager(8) does not document {flag}");
     }
@@ -101,6 +98,6 @@ fn every_cli_flag_is_documented() {
 
 #[test]
 fn the_pages_cross_reference_each_other() {
-    assert!(unescape(&man("boot-manager.8")).contains("boot-manager.toml (5)"));
-    assert!(unescape(&man("boot-manager.toml.5")).contains("boot-manager (8)"));
+    assert!(man("boot-manager.8").contains("boot-manager.toml(5)"));
+    assert!(man("boot-manager.toml.5").contains("boot-manager(8)"));
 }

@@ -20,10 +20,17 @@ DOCDIR  ?= $(PREFIX)/share/doc/$(NAME)
 
 CARGO   ?= cargo
 INSTALL ?= install
+# Only needed to *regenerate* man pages, never to build or install them.
+MD2MAN       ?= pandoc
+# -smart: this tree is ASCII, so `--` must stay two hyphens and an apostrophe
+# must stay an apostrophe, not become an en dash and a right single quote.
+MD2MAN_FLAGS ?= -s -t man -f markdown-smart
 DISTDIR ?= dist
 TARBALL := $(DISTDIR)/$(NAME)-$(VERSION).tar.zst
 
-.PHONY: all build test clippy clean install man dist distcheck \
+MANPAGES := man/$(NAME).8 man/$(NAME).toml.5
+
+.PHONY: all build test clippy clean install man man-check man-read dist distcheck \
         tag bump version version-check help
 
 all: build
@@ -56,10 +63,48 @@ install: build
 	$(INSTALL) -D -m 0644 README.md $(DESTDIR)$(DOCDIR)/README.md
 	$(INSTALL) -D -m 0644 COPYING $(DESTDIR)$(DOCDIR)/COPYING
 
-# Read them before installing them. `cargo test` checks that the pages agree
-# with the parser and the CLI; this checks they still read like man pages.
+# --- man pages --------------------------------------------------------------
+#
+# Authored in markdown, and the rendered roff is committed alongside it. So
+# building, testing and packaging need no markdown converter at all -- only
+# whoever edits a page does, and only then.
+#
+#   pandoc      correct, but 200MB of Haskell for two files
+#   go-md2man   correct, 3MB of Go            make man MD2MAN=go-md2man
+#
+# `cargo test` checks that the markdown agrees with the parser and the CLI;
+# `man-check` checks that the committed roff agrees with the markdown.
+
 man:
-	@for page in man/*.[0-9]; do man -l $$page || exit 1; done
+	@command -v $(MD2MAN) >/dev/null 2>&1 || { \
+		echo "$(MD2MAN) not found. It is only needed to regenerate man pages;" >&2; \
+		echo "the rendered pages are committed, so builds do not require it." >&2; \
+		exit 1; }
+	@for p in $(MANPAGES); do \
+		echo "$(MD2MAN) $$p.md -> $$p"; \
+		if [ "$(MD2MAN)" = "go-md2man" ]; then \
+			$(MD2MAN) -in $$p.md -out $$p || exit 1; \
+		else \
+			$(MD2MAN) $(MD2MAN_FLAGS) $$p.md -o $$p || exit 1; \
+		fi; \
+	done
+
+# Fail if the committed roff no longer matches the markdown it came from --
+# the failure mode of committing generated files is forgetting to regenerate.
+man-check:
+	@command -v $(MD2MAN) >/dev/null 2>&1 || { echo "skipping: $(MD2MAN) not found"; exit 0; }
+	@tmp=$$(mktemp -d) || exit 1; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	for p in $(MANPAGES); do \
+		$(MD2MAN) $(MD2MAN_FLAGS) $$p.md -o "$$tmp/$$(basename $$p)" || exit 1; \
+		diff -u "$$p" "$$tmp/$$(basename $$p)" || { \
+			echo "$$p is stale; run: make man" >&2; exit 1; }; \
+	done; \
+	echo "man pages are in sync with their markdown"
+
+# Read them before installing them.
+man-read:
+	@for p in $(MANPAGES); do man -l $$p || exit 1; done
 
 # --- release ----------------------------------------------------------------
 
@@ -132,7 +177,9 @@ help:
 	@echo "  test           cargo test --workspace"
 	@echo "  clippy         lint, warnings as errors"
 	@echo "  install        DESTDIR/PREFIX install: binary, units, man pages, docs"
-	@echo "  man            render both man pages to a terminal"
+	@echo "  man            regenerate man pages from markdown (maintainer only)"
+	@echo "  man-check      fail if the committed roff is stale"
+	@echo "  man-read       page through each rendered page"
 	@echo "  version        print the manifest version"
 	@echo "  version-check  assert the built binary agrees with the manifest"
 	@echo "  bump NEW=x.y.z bump the workspace version and commit it"
