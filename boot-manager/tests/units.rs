@@ -1,5 +1,5 @@
-//! The shipped systemd units, checked for the ordering trap that put a guest
-//! into emergency mode.
+//! The shipped systemd units, checked for the ordering traps a unit file can
+//! carry silently.
 //!
 //! `boot-manager-modules.service` has to run before anything asks for a module
 //! by name, which means before udev's coldplug trigger. Anything it orders
@@ -10,62 +10,82 @@
 //! cycle; systemd breaks it by letting the device job time out after 90s,
 //! which fails the mount, fails local-fs.target, and reaches emergency.target.
 //!
-//! The dependency the unit actually needs is the mount carrying its state
-//! directory, which `RequiresMountsFor=` names directly.
+//! The dependency a unit here actually needs is the mount carrying the path it
+//! writes, which `RequiresMountsFor=` names directly.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-/// Every `[Unit]` key in a shipped unit, values split the way systemd splits
-/// them: repeated keys accumulate, and one key may list several words.
-fn unit_section(name: &str) -> BTreeMap<String, Vec<String>> {
+type Section = BTreeMap<String, Vec<String>>;
+type Unit = BTreeMap<String, Section>;
+
+fn systemd_dir() -> PathBuf {
     // tests run with CARGO_MANIFEST_DIR = <repo>/boot-manager; systemd/ is a sibling.
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../systemd").join(name);
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../systemd")
+}
+
+/// Every key of a shipped unit, by section, split the way systemd splits them:
+/// repeated keys accumulate, and one key may list several words.
+fn parse(name: &str) -> Unit {
+    let path = systemd_dir().join(name);
     let body = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
 
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut in_unit = false;
+    let mut out = Unit::new();
+    let mut section = String::new();
     for line in body.lines().map(str::trim) {
         if line.starts_with('#') || line.is_empty() {
             continue;
         }
-        if line.starts_with('[') {
-            in_unit = line == "[Unit]";
-            continue;
-        }
-        if !in_unit {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.to_string();
+            out.entry(section.clone()).or_default();
             continue;
         }
         let Some((key, value)) = line.split_once('=') else { continue };
-        out.entry(key.trim().to_string())
+        out.entry(section.clone())
+            .or_default()
+            .entry(key.trim().to_string())
             .or_default()
             .extend(value.split_whitespace().map(str::to_string));
     }
     out
 }
 
-fn units() -> Vec<(&'static str, BTreeMap<String, Vec<String>>)> {
-    ["boot-manager-modules.service", "boot-manager-report-booted.service"]
-        .into_iter()
-        .map(|n| (n, unit_section(n)))
-        .collect()
+/// Every unit the Makefile installs, so a new one is covered by being added.
+fn units() -> Vec<(String, Unit)> {
+    let mut names: Vec<String> = fs::read_dir(systemd_dir())
+        .expect("read systemd/")
+        .map(|e| e.expect("dir entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".service"))
+        .collect();
+    names.sort();
+    assert!(names.len() >= 3, "expected the shipped units, found {names:?}");
+    names.into_iter().map(|n| { let u = parse(&n); (n, u) }).collect()
 }
 
-fn lists(unit: &BTreeMap<String, Vec<String>>, key: &str, value: &str) -> bool {
-    unit.get(key).is_some_and(|v| v.iter().any(|w| w == value))
+fn lists(unit: &Unit, section: &str, key: &str, value: &str) -> bool {
+    unit.get(section).and_then(|s| s.get(key)).is_some_and(|v| v.iter().any(|w| w == value))
+}
+
+fn values<'u>(unit: &'u Unit, section: &str, key: &str) -> &'u [String] {
+    unit.get(section).and_then(|s| s.get(key)).map(Vec::as_slice).unwrap_or(&[])
+}
+
+fn covers(unit: &Unit, path: &str) -> bool {
+    values(unit, "Unit", "RequiresMountsFor").iter().any(|p| path.starts_with(p.as_str()))
 }
 
 /// The cycle itself: nothing may sit between local-fs.target and coldplug.
 #[test]
 fn nothing_orders_after_local_fs_and_before_coldplug() {
     for (name, unit) in units() {
-        if !lists(&unit, "Before", "systemd-udev-trigger.service") {
+        if !lists(&unit, "Unit", "Before", "systemd-udev-trigger.service") {
             continue;
         }
         for key in ["After", "Requires", "Wants", "BindsTo", "Requisite"] {
             assert!(
-                !lists(&unit, key, "local-fs.target"),
+                !lists(&unit, "Unit", key, "local-fs.target"),
                 "{name}: {key}=local-fs.target while Before=systemd-udev-trigger.service -- \
                  local-fs.target waits on device units coldplug has not produced yet",
             );
@@ -77,21 +97,63 @@ fn nothing_orders_after_local_fs_and_before_coldplug() {
 /// state directory or the unit can run before /var is there.
 #[test]
 fn modules_unit_requires_the_mount_carrying_its_state_dir() {
-    let unit = unit_section("boot-manager-modules.service");
-    let paths = unit.get("RequiresMountsFor").map(Vec::as_slice).unwrap_or(&[]);
+    let unit = parse("boot-manager-modules.service");
     assert!(
-        paths.iter().any(|p| "/var/lib/boot-manager".starts_with(p.as_str())),
-        "boot-manager-modules.service: RequiresMountsFor={paths:?} does not cover \
+        covers(&unit, "/var/lib/boot-manager"),
+        "boot-manager-modules.service: RequiresMountsFor={:?} does not cover \
          the default state directory /var/lib/boot-manager",
+        values(&unit, "Unit", "RequiresMountsFor"),
     );
 }
 
-/// The ordering the unit exists for, kept explicit so a future edit that drops
-/// it fails here rather than on a machine with no modules.
+/// The ordering the modules unit exists for, kept explicit so a future edit
+/// that drops it fails here rather than on a machine with no modules.
 #[test]
 fn modules_unit_precedes_every_consumer_of_a_module_name() {
-    let unit = unit_section("boot-manager-modules.service");
+    let unit = parse("boot-manager-modules.service");
     for consumer in ["systemd-udev-trigger.service", "systemd-modules-load.service"] {
-        assert!(lists(&unit, "Before", consumer), "boot-manager-modules.service: no Before={consumer}");
+        assert!(
+            lists(&unit, "Unit", "Before", consumer),
+            "boot-manager-modules.service: no Before={consumer}",
+        );
     }
+}
+
+/// `update` writes the keep-set to the ESP and its cache to /var. Naming both
+/// mounts is the whole reason it runs from a unit rather than straight from a
+/// package trigger, which has no way to say what it needs mounted.
+#[test]
+fn update_unit_requires_both_mounts_it_writes_to() {
+    let unit = parse("boot-manager-update.service");
+    for path in ["/boot", "/var/lib/boot-manager"] {
+        assert!(
+            covers(&unit, path),
+            "boot-manager-update.service: RequiresMountsFor={:?} does not cover {path}",
+            values(&unit, "Unit", "RequiresMountsFor"),
+        );
+    }
+}
+
+/// Type=oneshot is what disables TimeoutStartSec (systemd.service(5)); on any
+/// other type the manager default applies and would SIGTERM an import midway.
+#[test]
+fn update_unit_has_no_start_timeout() {
+    let unit = parse("boot-manager-update.service");
+    assert_eq!(values(&unit, "Service", "Type"), ["oneshot"]);
+    let timeout = values(&unit, "Service", "TimeoutStartSec");
+    assert!(
+        timeout.is_empty() || timeout == ["infinity"],
+        "boot-manager-update.service: TimeoutStartSec={timeout:?} reintroduces a start timeout",
+    );
+}
+
+/// Started on demand by whatever installed a kernel. An [Install] section
+/// would put it in a preset pass's hands and run it on boots that installed
+/// nothing.
+#[test]
+fn update_unit_is_not_installable() {
+    assert!(
+        !parse("boot-manager-update.service").contains_key("Install"),
+        "boot-manager-update.service: has an [Install] section; it is started on demand",
+    );
 }

@@ -51,7 +51,10 @@ arguments.
     kernel from */usr* into the cache, materializes it, resolves its initrd,
     writes its boot entry, then reaps everything outside the keep-set from both
     the ESP and the cache. Idempotent. This is what a kernel package calls after
-    installing or removing a kernel.
+    installing or removing a kernel, by way of the
+    *boot-manager-update.service* unit -- the unit is where the ESP and cache
+    mounts this pass writes to are named, which a package trigger has no way to
+    express.
 
     Reaping is refused outright when the running kernel cannot be determined: the
     keep-set is still ensured, nothing is removed, and the report says so.
@@ -163,6 +166,10 @@ arguments.
 *$BOOT/loader/entries/\<token\>-\<kver\>.conf*
 :   The boot entries written per kept kernel, with the kernel and initrd copies
     under *$BOOT/\<token\>/\<kver\>/*.
+
+*/usr/lib/systemd/system/boot-manager-update.service*
+:   Runs `update` on demand, started by whatever installed a kernel. Not
+    enabled: it has no *[Install]* section and nothing runs it at boot.
 
 */usr/lib/systemd/system/boot-manager-modules.service*
 :   Runs `mount-modules` early in every boot.

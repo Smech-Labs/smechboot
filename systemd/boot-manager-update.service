@@ -1,0 +1,21 @@
+[Unit]
+Description=Reconcile the kernel cache and the boot menu
+Documentation=man:boot-manager(8) man:boot-manager.toml(5)
+Documentation=https://foo-projects.org/boot-manager
+# Started on demand, by whatever installed a kernel -- on urlinux the `pkg`
+# trigger that watches /usr/lib/kernels. No [Install]: nothing enables this,
+# and a preset pass has nothing to decide about it.
+#
+# The point of running the update from a unit rather than straight from the
+# trigger is this pair of mounts. `update` writes the keep-set to the ESP and
+# its cache to /var, and a trigger command has no way to say so -- it runs
+# whenever the transaction commits, mounted or not. Here it is one line, and
+# systemd will not start the job until both are there.
+RequiresMountsFor=/boot /var/lib/boot-manager
+ConditionPathExists=/usr/lib/kernels
+
+[Service]
+# Type=oneshot, so there is no start timeout to exceed: importing an image and
+# copying it to the ESP is bounded by the disk, not by a number someone picked.
+Type=oneshot
+ExecStart=/usr/bin/boot-manager update

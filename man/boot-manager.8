@@ -48,7 +48,9 @@ writes its boot entry, then reaps everything outside the keep\-set from
 both the ESP and the cache.
 Idempotent.
 This is what a kernel package calls after installing or removing a
-kernel.
+kernel, by way of the \f[I]boot\-manager\-update.service\f[R] unit \-\-
+the unit is where the ESP and cache mounts this pass writes to are
+named, which a package trigger has no way to express.
 .RS
 .PP
 Reaping is refused outright when the running kernel cannot be
@@ -176,6 +178,12 @@ Successful\-boot markers written by
 \f[I]$BOOT/loader/entries/<token>\-<kver>.conf\f[R]
 The boot entries written per kept kernel, with the kernel and initrd
 copies under \f[I]$BOOT/<token>/<kver>/\f[R].
+.TP
+\f[I]/usr/lib/systemd/system/boot\-manager\-update.service\f[R]
+Runs \f[CR]update\f[R] on demand, started by whatever installed a
+kernel.
+Not enabled: it has no \f[I][Install]\f[R] section and nothing runs it
+at boot.
 .TP
 \f[I]/usr/lib/systemd/system/boot\-manager\-modules.service\f[R]
 Runs \f[CR]mount\-modules\f[R] early in every boot.
