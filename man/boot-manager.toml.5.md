@@ -74,6 +74,18 @@ loudly rather than silently drop a setting.
     beyond the mandatory set (running, last known good, each type's tip, a
     not-yet-booted update). `0` keeps only the mandatory set. Default: `3`.
 
+`tries` *integer*
+:   systemd-boot boot-counting attempts stamped into a new kernel's entry
+    filename, as *\<token\>-\<kver\>+\<tries\>.conf*. systemd-boot spends one per
+    attempt by renaming the file, and a kernel that never reaches
+    *boot-complete.target* within them is demoted in the menu automatically.
+    `0` disables counting and writes the plain name: the right setting for a
+    boot loader that does not implement it, which today is every loader except
+    systemd-boot. Success markers do not depend on this either way -- they are
+    written to *\<state\>/booted/* by
+    *boot-manager-report-booted.service*, which pulls *boot-complete.target* in
+    on its own where no loader has. Default: `3`.
+
 ## \[initrd]
 
 `tier` *string*

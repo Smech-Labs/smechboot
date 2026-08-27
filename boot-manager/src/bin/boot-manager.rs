@@ -245,6 +245,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
             entry_token,
             cmdline,
             timeout: cfg.timeout,
+            tries: cfg.tries,
         },
         EfiVarEntryDefault::default(),
     );

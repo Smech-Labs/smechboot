@@ -147,6 +147,24 @@ fn update_unit_has_no_start_timeout() {
     );
 }
 
+/// The marker unit must be installed into a target that is actually reached.
+/// `boot-complete.target` is not one: systemd leaves it to whoever is entitled
+/// to decide what success means, so a unit installed INTO it is never in the
+/// transaction to pull it in, and silently never runs. Requiring it from a
+/// unit that multi-user.target pulls is what makes boot-manager that decider
+/// wherever no boot loader has -- which is every loader but systemd-boot.
+#[test]
+fn report_booted_pulls_boot_complete_rather_than_installing_into_it() {
+    let unit = parse("boot-manager-report-booted.service");
+    assert!(
+        !lists(&unit, "Install", "WantedBy", "boot-complete.target"),
+        "boot-manager-report-booted.service: WantedBy=boot-complete.target never runs",
+    );
+    assert!(!values(&unit, "Install", "WantedBy").is_empty(), "not installable at all");
+    assert!(lists(&unit, "Unit", "Requires", "boot-complete.target"));
+    assert!(lists(&unit, "Unit", "After", "boot-complete.target"));
+}
+
 /// Started on demand by whatever installed a kernel. An [Install] section
 /// would put it in a preset pass's hands and run it on boots that installed
 /// nothing.

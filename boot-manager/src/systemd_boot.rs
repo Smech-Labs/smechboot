@@ -25,6 +25,25 @@
 //! firmware state, not a `$BOOT` file, so it sits behind the [`EntryDefault`]
 //! seam: [`EfiVarEntryDefault`] for real hardware, [`MemoryEntryDefault`] for
 //! tests.
+//!
+//! ### Boot counting
+//!
+//! With `tries > 0` a kernel with no success marker yet gets its entry written
+//! as `<token>-<kver>+<tries>.conf`. systemd-boot decrements that counter by
+//! renaming the file on each attempt (`+2-1`, `+1-2`, ...), and
+//! systemd-bless-boot drops it entirely on the first boot that reaches
+//! `boot-complete.target`. So the name this module wrote is NOT the name it
+//! will find next pass, and every lookup goes through [`find_entry`] rather
+//! than reconstructing a path.
+//!
+//! Two consequences worth stating. The entry *id* -- what `LoaderEntryDefault`
+//! stores -- is the counter-free name, per the Boot Loader Specification, so
+//! the saved default survives the renames. And the renaming happens on FAT: a
+//! lost bless rename leaves the counter in place, so systemd-boot keeps
+//! counting down and eventually demotes a kernel that boots perfectly well.
+//! The success marker lives on the root filesystem and is the durable answer,
+//! so `ensure` re-does the rename itself for any kernel the journal says is
+//! good. That is idempotent, and it heals an ESP that lost the rename.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,6 +78,10 @@ pub struct SystemdBootConfig {
     pub cmdline: String,
     /// `loader.conf` menu timeout, in seconds.
     pub timeout: u32,
+    /// Boot-counting tries stamped into a fresh entry's filename. 0 disables
+    /// counting -- the right setting for a loader that does not implement it,
+    /// which today is every loader except systemd-boot.
+    pub tries: u32,
 }
 
 pub struct SystemdBootEsp<D: EntryDefault> {
@@ -71,12 +94,75 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
         SystemdBootEsp { cfg, default }
     }
 
-    fn entry_id(&self, kver: &str) -> String {
-        format!("{}-{}.conf", self.cfg.entry_token, kver)
+    fn entries_dir(&self) -> PathBuf {
+        self.cfg.boot_root.join("loader/entries")
     }
 
-    fn entry_path(&self, kver: &str) -> PathBuf {
-        self.cfg.boot_root.join("loader/entries").join(self.entry_id(kver))
+    /// `<token>-<kver>`: the entry id, which is the filename minus `.conf` and
+    /// minus any boot counter.
+    fn entry_stem(&self, kver: &str) -> String {
+        format!("{}-{}", self.cfg.entry_token, kver)
+    }
+
+    /// The counter-free filename: what a blessed entry is called, and what the
+    /// saved default stores.
+    fn entry_id(&self, kver: &str) -> String {
+        format!("{}.conf", self.entry_stem(kver))
+    }
+
+    fn settled_path(&self, kver: &str) -> PathBuf {
+        self.entries_dir().join(self.entry_id(kver))
+    }
+
+    /// The name to create for a kernel that has no entry yet. A kernel already
+    /// marked good is written settled: it has nothing left to prove, and
+    /// counting it down again could only demote it.
+    fn fresh_entry_name(&self, kernel: &Kernel) -> String {
+        if self.cfg.tries > 0 && !kernel.booted_ok {
+            format!("{}+{}.conf", self.entry_stem(&kernel.kver), self.cfg.tries)
+        } else {
+            self.entry_id(&kernel.kver)
+        }
+    }
+
+    /// This kver's entry under whatever name it currently carries, since
+    /// systemd-boot and systemd-bless-boot both rename it out from under us.
+    fn find_entry(&self, kver: &str) -> Result<Option<PathBuf>, Error> {
+        let settled = self.settled_path(kver);
+        if settled.exists() {
+            return Ok(Some(settled));
+        }
+        let stem = self.entry_stem(kver);
+        let dir = self.entries_dir();
+        let rd = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Error::Esp(format!("read {}: {e}", dir.display()))),
+        };
+        for ent in rd {
+            let ent = ent.map_err(|e| Error::Esp(format!("read {}: {e}", dir.display())))?;
+            let name = ent.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(base) = name.strip_suffix(".conf") else { continue };
+            if strip_counter(base) == stem {
+                return Ok(Some(ent.path()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Redo systemd-bless-boot's rename for a kernel the journal says booted.
+    /// See the boot-counting note in the module docs: the marker is durable
+    /// and the FAT rename is not, so this is the half that can be repeated.
+    fn settle_if_booted(&self, kernel: &Kernel, entry: PathBuf) -> Result<PathBuf, Error> {
+        let settled = self.settled_path(&kernel.kver);
+        if !kernel.booted_ok || entry == settled {
+            return Ok(entry);
+        }
+        vlog!("esp: bless {} -> {}", entry.display(), settled.display());
+        fs::rename(&entry, &settled)
+            .map_err(|e| Error::Esp(format!("rename {} -> {}: {e}", entry.display(), settled.display())))?;
+        Ok(settled)
     }
 
     /// `$BOOT`-relative directory holding a kernel's copied image + initrd.
@@ -88,7 +174,9 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
     /// token (a foreign default is reported as unset so the manager re-seeds).
     fn kver_of(&self, entry_id: &str) -> Option<String> {
         let stem = entry_id.strip_suffix(".conf").unwrap_or(entry_id);
-        stem.strip_prefix(&format!("{}-", self.cfg.entry_token)).map(str::to_string)
+        strip_counter(stem)
+            .strip_prefix(&format!("{}-", self.cfg.entry_token))
+            .map(str::to_string)
     }
 
     fn entry_contents(&self, kernel: &Kernel, has_initrd: bool) -> String {
@@ -163,8 +251,14 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
             }
         }
 
-        let entry = self.entry_path(kver);
-        mkdir_p(entry.parent().unwrap())?;
+        mkdir_p(&self.entries_dir())?;
+        // Whatever name the entry carries now -- writing to a reconstructed
+        // path would resurrect a settled entry under its old counted name and
+        // start the countdown over on every pass.
+        let entry = match self.find_entry(kver)? {
+            Some(found) => self.settle_if_booted(kernel, found)?,
+            None => self.entries_dir().join(self.fresh_entry_name(kernel)),
+        };
         vlog!("esp: entry {}", entry.display());
         write_if_changed(&entry, self.entry_contents(kernel, initrd.is_some()).as_bytes())?;
 
@@ -172,8 +266,11 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
     }
 
     fn remove(&mut self, kernel: &Kernel) -> Result<(), Error> {
-        vlog!("esp: rm {}", self.entry_path(&kernel.kver).display());
-        remove_file_idem(&self.entry_path(&kernel.kver))?;
+        let entry = self
+            .find_entry(&kernel.kver)?
+            .unwrap_or_else(|| self.settled_path(&kernel.kver));
+        vlog!("esp: rm {}", entry.display());
+        remove_file_idem(&entry)?;
         vlog!("esp: rm -r {}", self.kernel_dir(&kernel.kver).display());
         remove_dir_idem(&self.kernel_dir(&kernel.kver))
     }
@@ -258,6 +355,27 @@ impl EntryDefault for EfiVarEntryDefault {
 }
 
 // --- filesystem helpers -----------------------------------------------------
+
+/// A `.conf` stem minus a trailing `+<left>[-<done>]` boot counter.
+///
+/// Both numbers are systemd-boot's, written by renaming the file; the entry id
+/// is what is left. A `+` not followed by a counter stays put -- a kver may
+/// legitimately end in one.
+fn strip_counter(stem: &str) -> &str {
+    match stem.rsplit_once('+') {
+        Some((base, counter)) if is_counter(counter) => base,
+        _ => stem,
+    }
+}
+
+fn is_counter(s: &str) -> bool {
+    let (left, done) = match s.split_once('-') {
+        Some((l, d)) => (l, Some(d)),
+        None => (s, None),
+    };
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    digits(left) && done.is_none_or(digits)
+}
 
 fn mkdir_p(dir: &Path) -> Result<(), Error> {
     fs::create_dir_all(dir).map_err(|e| Error::Esp(format!("mkdir {}: {e}", dir.display())))

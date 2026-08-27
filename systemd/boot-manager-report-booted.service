@@ -2,10 +2,25 @@
 Description=Record the running kernel as successfully booted
 Documentation=man:boot-manager(8) man:boot-manager.toml(5)
 Documentation=https://foo-projects.org/boot-manager
-# boot-complete.target is reached only once the boot has been assessed good
-# (systemd's boot-assessment / boot-counting). Ordering and binding after it is
-# what makes the success marker mean "good", not merely "selected" -- this gates
-# demotion of the prior known-good kernel (DESIGN.md 6.2).
+# boot-complete.target is reached only once the boot has been assessed good.
+# Ordering and requiring after it is what makes the success marker mean "good",
+# not merely "selected" -- this gates demotion of the prior known-good kernel
+# (DESIGN.md 6.2).
+#
+# WantedBy=multi-user.target, NOT boot-complete.target. The target is
+# deliberately not reached by default: systemd leaves it to whoever is entitled
+# to decide what success means, and under systemd-boot counting that is
+# systemd-bless-boot-generator. Under GRUB, or sd-boot without counting, nobody
+# decides -- and a unit installed INTO the target is never in the transaction
+# to pull it in, so it silently never runs. Observed on a urlinux guest: the
+# unit enabled, /var/lib/boot-manager/booted empty since first boot, and
+# therefore no LastGood and no Extra in the keep-set (policy.rs draws both from
+# booted_ok kernels only), which reaps down to a single entry with no fallback.
+#
+# Installed into multi-user.target instead, the Requires= below is what pulls
+# boot-complete.target in, so boot-manager makes the call wherever no boot
+# loader has. Where counting IS in use the generator has already pulled it and
+# this changes nothing -- the two paths compose rather than collide.
 After=boot-complete.target
 Requires=boot-complete.target
 ConditionPathExists=/proc/sys/kernel/osrelease
@@ -15,4 +30,4 @@ Type=oneshot
 ExecStart=/usr/bin/boot-manager report-booted
 
 [Install]
-WantedBy=boot-complete.target
+WantedBy=multi-user.target

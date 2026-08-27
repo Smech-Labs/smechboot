@@ -78,6 +78,21 @@ kernel type, beyond the mandatory set (running, last known good, each
 type\[aq]s tip, a not\-yet\-booted update).
 \f[CR]0\f[R] keeps only the mandatory set.
 Default: \f[CR]3\f[R].
+.TP
+\f[CR]tries\f[R] \f[I]integer\f[R]
+systemd\-boot boot\-counting attempts stamped into a new kernel\[aq]s
+entry filename, as \f[I]<token>\-<kver>+<tries>.conf\f[R].
+systemd\-boot spends one per attempt by renaming the file, and a kernel
+that never reaches \f[I]boot\-complete.target\f[R] within them is
+demoted in the menu automatically.
+\f[CR]0\f[R] disables counting and writes the plain name: the right
+setting for a boot loader that does not implement it, which today is
+every loader except systemd\-boot.
+Success markers do not depend on this either way \-\- they are written
+to \f[I]<state>/booted/\f[R] by
+\f[I]boot\-manager\-report\-booted.service\f[R], which pulls
+\f[I]boot\-complete.target\f[R] in on its own where no loader has.
+Default: \f[CR]3\f[R].
 .SS [initrd]
 .TP
 \f[CR]tier\f[R] \f[I]string\f[R]

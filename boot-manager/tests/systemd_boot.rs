@@ -28,7 +28,28 @@ fn cfg(boot: &Path) -> SystemdBootConfig {
         entry_token: "abcd".to_string(),
         cmdline: "root=LABEL=root ro".to_string(),
         timeout: 5,
+        tries: 0,
     }
+}
+
+/// Same, with systemd-boot boot counting on.
+fn counting_cfg(boot: &Path) -> SystemdBootConfig {
+    SystemdBootConfig { tries: 3, ..cfg(boot) }
+}
+
+fn entry_names(boot: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(boot.join("loader/entries"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn staged_kernel(cache: &Path, kver: &str) -> PathBuf {
+    let vmlinuz = cache.join(kver).join("vmlinuz");
+    write(&vmlinuz, b"VMLINUZ");
+    vmlinuz
 }
 
 #[test]
@@ -285,4 +306,133 @@ fn manager_rolls_bls_entries_to_match_the_keepset() {
     // Default seeded to the running type's tip (saved default was unset).
     assert_eq!(report.default.as_deref(), Some("6.18.2-stable"));
     assert!(boot.path().join("loader/loader.conf").exists());
+}
+
+// --- boot counting ----------------------------------------------------------
+//
+// systemd-boot decrements the counter by renaming the entry file, and
+// systemd-bless-boot drops it on the first good boot. So the name we wrote is
+// not the name we find, and every one of these pins a step of that lifecycle.
+
+#[test]
+fn a_fresh_entry_carries_the_counter() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    assert_eq!(entry_names(boot.path()), ["abcd-6.18.2-stable+3.conf"]);
+}
+
+/// A kernel the journal already vouches for has nothing left to prove;
+/// counting it down again could only demote something known to work.
+#[test]
+fn a_kernel_already_booted_is_written_settled() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2).booted(true);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    assert_eq!(entry_names(boot.path()), ["abcd-6.18.2-stable.conf"]);
+}
+
+/// The regression the reconstructed path would have caused: an update pass
+/// after systemd-boot has spent two tries must edit the file that is there,
+/// not write a second one back at the full count.
+#[test]
+fn ensure_writes_through_a_counter_systemd_boot_already_spent() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    fs::rename(
+        boot.path().join("loader/entries/abcd-6.18.2-stable+3.conf"),
+        boot.path().join("loader/entries/abcd-6.18.2-stable+1-2.conf"),
+    )
+    .unwrap();
+
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    assert_eq!(entry_names(boot.path()), ["abcd-6.18.2-stable+1-2.conf"]);
+    let body =
+        fs::read_to_string(boot.path().join("loader/entries/abcd-6.18.2-stable+1-2.conf")).unwrap();
+    assert!(body.contains("linux      /abcd/6.18.2-stable/linux"), "{body}");
+}
+
+/// The FAT repair: bless-boot renames on the ESP and that rename can be lost,
+/// after which systemd-boot keeps counting down a kernel that works. The
+/// success marker is on the root filesystem, so redo the rename from here.
+#[test]
+fn ensure_blesses_a_counted_entry_the_journal_vouches_for() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    assert_eq!(entry_names(boot.path()), ["abcd-6.18.2-stable+3.conf"]);
+
+    // Same kernel, now marked good.
+    let booted = Kernel::new("6.18.2-stable", "stable", 2).booted(true);
+    esp.ensure(&booted, &vmlinuz, None).unwrap();
+
+    assert_eq!(entry_names(boot.path()), ["abcd-6.18.2-stable.conf"]);
+}
+
+#[test]
+fn remove_retires_a_counted_entry() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    esp.remove(&k).unwrap();
+
+    assert!(entry_names(boot.path()).is_empty(), "{:?}", entry_names(boot.path()));
+    assert!(!boot.path().join("abcd/6.18.2-stable").exists());
+}
+
+/// The saved default stores the counter-free entry id (Boot Loader
+/// Specification), so it keeps resolving while the file is being renamed.
+#[test]
+fn the_saved_default_survives_the_renames() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    esp.set_default(&k).unwrap();
+
+    assert_eq!(esp.default_entry().unwrap().as_deref(), Some("6.18.2-stable"));
+}
+
+/// A `+` that is not a counter belongs to the kver -- a mainline build tagged
+/// `6.18.2+` must not lose its last character.
+#[test]
+fn a_kver_ending_in_plus_is_not_read_as_a_counter() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2+", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    esp.set_default(&k).unwrap();
+
+    assert_eq!(entry_names(boot.path()), ["abcd-6.18.2+.conf"]);
+    assert_eq!(esp.default_entry().unwrap().as_deref(), Some("6.18.2+"));
 }

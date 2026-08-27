@@ -14,6 +14,7 @@
 //! entry_token = "abcd..."              # optional; else /etc/machine-id
 //! timeout     = 5
 //! extra       = 3
+//! tries       = 3                      # boot-counting attempts; 0 disables
 //!
 //! [initrd]
 //! tier     = "host"                    # none | host | thin
@@ -60,6 +61,11 @@ pub struct Config {
     pub timeout: u32,
     /// Retention X: extra previously-booted kernels to keep per type.
     pub extra: usize,
+    /// Boot-counting attempts stamped into a new entry, or 0 to disable.
+    /// Only systemd-boot implements counting; a GRUB image sets 0 and relies
+    /// on boot-manager-report-booted.service pulling boot-complete.target
+    /// itself, which is loader-independent.
+    pub tries: u32,
     pub initrd: InitrdConfig,
 }
 
@@ -71,6 +77,7 @@ impl Default for Config {
             cmdline: None,
             timeout: 5,
             extra: 3,
+            tries: 3,
             initrd: InitrdConfig { tier: InitrdTier::None, template: Vec::new() },
         }
     }
@@ -107,6 +114,7 @@ impl Config {
                 (false, "cmdline") => cfg.cmdline = Some(unquote(val, n)?),
                 (false, "timeout") => cfg.timeout = parse_int(val, n)?,
                 (false, "extra") => cfg.extra = parse_int(val, n)?,
+                (false, "tries") => cfg.tries = parse_int(val, n)?,
                 (true, "tier") => cfg.initrd.tier = parse_tier(&unquote(val, n)?, n)?,
                 (true, "template") => cfg.initrd.template = parse_array(val, n)?,
                 (true, k) => return Err(format!("line {n}: unknown key {k:?} in [initrd]")),
