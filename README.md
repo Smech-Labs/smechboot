@@ -59,7 +59,7 @@ The Makefile carries the packaging chores:
 ```
 make                      # cargo build --release
 make install DESTDIR=...  # binary, systemd units, docs under $(PREFIX)
-make bump NEW=0.0.3       # bump the workspace version and commit it
+make bump NEW=x.y.z       # bump the workspace version and commit it
 make tag                  # annotated tag, refuses unless the built binary
                           # reports the manifest version and the tree is clean
 make dist                 # dist/boot-manager-<version>.tar.zst + .sha256
