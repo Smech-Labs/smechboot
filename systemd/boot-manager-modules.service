@@ -7,16 +7,28 @@ Documentation=https://foo-projects.org/boot-manager
 # mounts, so a reboot takes them with it and /lib/modules/<kver> comes up
 # empty. Re-establish it here, once, early.
 #
-# Ordering: the cache lives on /var, so this cannot run before local
-# filesystems are up; and it must be in place before anything asks for a
-# module. That puts it between local-fs.target and the two consumers that
-# reach for modules by name -- udev's coldplug trigger and modules-load.
-# Everything genuinely needed to *reach* /var (virtio, the root filesystem,
-# the console) is builtin in the urlinux kernel, so nothing in that window
-# needs a module.
+# Ordering: the cache lives under /var, so this cannot run before the mount
+# holding it; and it must be in place before anything asks for a module,
+# which is udev's coldplug trigger and modules-load. Everything genuinely
+# needed to *reach* the state directory (virtio, the root filesystem, the
+# console) is builtin in the urlinux kernel, so nothing in that window needs
+# a module.
+#
+# RequiresMountsFor, NOT local-fs.target. local-fs.target covers every local
+# mount including the ESP, whose fstab entry is a LABEL= -- and a by-label
+# device unit only appears once coldplug has run. Ordering after that target
+# while ordering before coldplug is a cycle systemd breaks only by letting
+# the device job time out after 90s, which fails /boot, fails local-fs.target
+# and drops the machine into emergency mode. RequiresMountsFor pulls in just
+# the mount that actually carries the state directory; where /var is on the
+# root filesystem that is -.mount, already mounted when PID 1 starts.
+# Requires= on the target was wrong a second way: an unrelated broken fstab
+# line would have taken the module tree down with it.
+#
+# A non-default --state (see boot-manager(8)) needs a drop-in extending
+# RequiresMountsFor to wherever it points.
 DefaultDependencies=no
-After=local-fs.target
-Requires=local-fs.target
+RequiresMountsFor=/var/lib/boot-manager
 Before=sysinit.target systemd-udev-trigger.service systemd-modules-load.service
 Before=shutdown.target
 Conflicts=shutdown.target
