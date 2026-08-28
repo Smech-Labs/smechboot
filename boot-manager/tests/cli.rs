@@ -99,3 +99,57 @@ fn unknown_subcommand_fails_and_shows_usage() {
     assert!(text.contains("unknown subcommand"), "{text}");
     assert!(text.contains("usage:"), "{text}");
 }
+
+/// The thin tier is a seam with no implementation behind it. Selecting it must
+/// fail before the pass starts touching anything -- resolving happens per
+/// kernel, by which point one has already been imported and mounted.
+#[test]
+fn a_thin_initrd_tier_is_refused_before_the_pass_runs() {
+    let state = TempDir::new().unwrap();
+    let usr = TempDir::new().unwrap();
+    let boot = TempDir::new().unwrap();
+    let cfg = state.path().join("boot-manager.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "boot_root = \"{}\"\nentry_token = \"tok\"\ncmdline = \"root=LABEL=r ro\"\n\n[initrd]\ntier = \"thin\"\n",
+            boot.path().display()
+        ),
+    )
+    .unwrap();
+
+    let out = run(&[
+        "update",
+        "--offline",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--state",
+        state.path().to_str().unwrap(),
+        "--usr",
+        usr.path().to_str().unwrap(),
+    ]);
+
+    assert!(!out.status.success(), "thin tier must not be accepted");
+    let text = stderr(&out);
+    assert!(text.contains("thin"), "error should name the tier:\n{text}");
+    // Nothing may have been written to the ESP before the refusal.
+    assert!(!boot.path().join("loader").exists(), "the pass started anyway");
+}
+
+/// A flag that swallows its value leaves the next flag unparsed, so every
+/// subcommand must reject a trailing valueless flag the same way.
+#[test]
+fn a_flag_missing_its_value_is_an_error_in_every_subcommand() {
+    for args in [
+        vec!["update", "--state"],
+        vec!["mount-modules", "--state"],
+        vec!["report-booted", "--state"],
+        vec!["mount-modules", "--modules-root"],
+    ] {
+        let out = run(&args);
+        assert!(!out.status.success(), "{args:?} should have failed");
+        let text = stderr(&out);
+        assert!(text.contains("needs a value"), "{args:?}: {text}");
+        assert!(text.starts_with(args[0]), "{args:?} should be prefixed: {text}");
+    }
+}

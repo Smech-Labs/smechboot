@@ -20,15 +20,15 @@ use boot_manager::journal::BootJournal;
 use boot_manager::var_journal::VarJournal;
 use boot_manager::var_journal::RunningSource;
 use boot_manager::vlog;
+use boot_manager::manager::list_or_none;
 use boot_manager::{
     mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault, ExtractMounter,
     HostInitrd, InitrdBackend, Manager, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
     SystemdBootConfig, SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
-    VERSION,
+    OSRELEASE, VERSION,
 };
 
 const DEFAULT_STATE: &str = "/var/lib/boot-manager";
-const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
 const DEFAULT_CONFIG: &str = "/etc/boot-manager.toml";
 const USR_DEFAULT: &str = UsrKernelSource::DEFAULT_DIR;
 
@@ -106,58 +106,42 @@ global:
 /// reboot -- so without this the tree is empty and every modprobe, udev
 /// MODALIAS hotplug and in-kernel request_module fails.
 fn mount_modules(args: &[String]) -> ExitCode {
+    report("mount-modules", run_mount_modules(args))
+}
+
+fn run_mount_modules(args: &[String]) -> Result<String, String> {
     let mut state = DEFAULT_STATE.to_string();
     let mut modules_root = MODULES_ROOT.to_string();
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let taken = match a.as_str() {
-            "--state" => it.next().map(|v| state = v.clone()),
-            "--modules-root" => it.next().map(|v| modules_root = v.clone()),
-            other => {
-                eprintln!("mount-modules: unknown flag {other:?}");
-                return ExitCode::FAILURE;
-            }
-        };
-        if taken.is_none() {
-            eprintln!("mount-modules: {a} needs a value");
-            return ExitCode::FAILURE;
+        match a.as_str() {
+            "--state" => state = next_value(&mut it, "--state")?,
+            "--modules-root" => modules_root = next_value(&mut it, "--modules-root")?,
+            other => return Err(format!("unknown flag {other:?}")),
         }
     }
 
-    let kver = match running_kver(Path::new(OSRELEASE)) {
-        Ok(k) => k,
-        Err(e) => {
-            eprintln!("mount-modules: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let kver = running_kver(Path::new(OSRELEASE)).map_err(|e| e.to_string())?;
     vlog!("boot-manager {VERSION}");
     vlog!("state: {state}, running: {kver}");
     let mut cache = VarKernelCache::new(state, SystemMounter::default());
     let mut mounter = SystemMounter::default();
-    match mount_running_modules(&mut cache, &mut mounter, &kver, Path::new(&modules_root)) {
-        Ok(report) if report.mounted => {
-            println!("mounted {} at {}", report.kver, report.target.display());
-            ExitCode::SUCCESS
-        }
-        Ok(report) => {
-            println!("{} already served at {}", report.kver, report.target.display());
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("mount-modules: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    let r = mount_running_modules(&mut cache, &mut mounter, &kver, Path::new(&modules_root))
+        .map_err(|e| e.to_string())?;
+    Ok(if r.mounted {
+        format!("mounted {} at {}", r.kver, r.target.display())
+    } else {
+        format!("{} already served at {}", r.kver, r.target.display())
+    })
 }
 
 // --- update -----------------------------------------------------------------
 
 fn update(args: &[String]) -> ExitCode {
     match run_update(args) {
-        Ok(report) => {
-            print_report(&report);
+        Ok(r) => {
+            print_report(&r);
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -167,10 +151,24 @@ fn update(args: &[String]) -> ExitCode {
     }
 }
 
+/// Print a subcommand's one-line outcome, or its error prefixed with the
+/// subcommand name. Every subcommand reports the same way.
+fn report(cmd: &str, outcome: Result<String, String>) -> ExitCode {
+    match outcome {
+        Ok(msg) => {
+            println!("{msg}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{cmd}: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     let mut state = DEFAULT_STATE.to_string();
-    let mut config_path = DEFAULT_CONFIG.to_string();
-    let mut config_explicit = false;
+    let mut config: Option<String> = None;
     let mut usr = UsrKernelSource::DEFAULT_DIR.to_string();
     let mut offline = false;
 
@@ -180,10 +178,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
             "--state" => state = next_value(&mut it, "--state")?,
             "--usr" => usr = next_value(&mut it, "--usr")?,
             "--offline" => offline = true,
-            "--config" => {
-                config_path = next_value(&mut it, "--config")?;
-                config_explicit = true;
-            }
+            "--config" => config = Some(next_value(&mut it, "--config")?),
             other => return Err(format!("unknown flag {other:?}")),
         }
     }
@@ -193,7 +188,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     vlog!("state: {state}");
     vlog!("usr:   {usr}");
 
-    let cfg = load_config(&config_path, config_explicit)?;
+    let cfg = load_config(config.as_deref())?;
     vlog!("boot_root: {}", cfg.boot_root.display());
     vlog!("timeout: {}s, extra: {}", cfg.timeout, cfg.extra);
     vlog!("initrd tier: {}", cfg.initrd.tier);
@@ -249,7 +244,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
         },
         EfiVarEntryDefault::default(),
     );
-    let initrd = build_initrd(&cfg, &state);
+    let initrd = build_initrd(&cfg, &state)?;
     let journal = VarJournal::new(state.clone());
     // No running kernel at build time -- ensure the keep-set, never reap.
     let journal = if offline { journal.with_running(RunningSource::Absent) } else { journal };
@@ -261,17 +256,25 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
 
 /// Build the configured initrd tier. Production always wires
 /// [`CommandGenerator`] behind the host tier.
-fn build_initrd(cfg: &Config, state: &str) -> InitrdBackend<CommandGenerator> {
+///
+/// An unimplementable tier is rejected here rather than on first use: resolving
+/// happens per kernel, well after the pass has imported and mounted one, and a
+/// config typo should not leave a machine half-reconciled.
+fn build_initrd(cfg: &Config, state: &str) -> Result<InitrdBackend<CommandGenerator>, String> {
     match cfg.initrd.tier {
-        InitrdTier::None => InitrdBackend::None(NoInitrd),
-        InitrdTier::Host => {
-            InitrdBackend::Host(HostInitrd::new(state.to_string(), cfg.initrd.template.clone(), CommandGenerator))
-        }
-        InitrdTier::Thin => InitrdBackend::Thin,
+        InitrdTier::None => Ok(InitrdBackend::None(NoInitrd)),
+        InitrdTier::Host => Ok(InitrdBackend::Host(HostInitrd::new(
+            state.to_string(),
+            cfg.initrd.template.clone(),
+            CommandGenerator,
+        ))),
+        InitrdTier::Thin => Err("initrd tier is \"thin\", which is not yet implemented".to_string()),
     }
 }
 
-fn load_config(path: &str, explicit: bool) -> Result<Config, String> {
+fn load_config(named: Option<&str>) -> Result<Config, String> {
+    let explicit = named.is_some();
+    let path = named.unwrap_or(DEFAULT_CONFIG);
     match std::fs::read_to_string(path) {
         Ok(text) => {
             vlog!("config: {path}");
@@ -291,18 +294,10 @@ fn print_report(report: &UpdateReport) {
     if report.gc_skipped {
         println!("running kernel unknown: ensured keep-set, skipped reaping");
     }
-    println!("kept:    {}", join_or_dash(&report.kept));
-    println!("reaped:  {}", join_or_dash(&report.reaped));
+    println!("kept:    {}", list_or_none(report.kept.iter().map(String::as_str)));
+    println!("reaped:  {}", list_or_none(report.reaped.iter().map(String::as_str)));
     if let Some(d) = &report.default {
         println!("default: {d}");
-    }
-}
-
-fn join_or_dash(items: &[String]) -> String {
-    if items.is_empty() {
-        "--".to_string()
-    } else {
-        items.join(", ")
     }
 }
 
@@ -320,23 +315,18 @@ fn next_value<'a>(it: &mut impl Iterator<Item = &'a String>, flag: &str) -> Resu
 // --- report-booted ----------------------------------------------------------
 
 fn report_booted(args: &[String]) -> ExitCode {
+    report("report-booted", run_report_booted(args))
+}
+
+fn run_report_booted(args: &[String]) -> Result<String, String> {
     let mut kver: Option<String> = None;
     let mut state = DEFAULT_STATE.to_string();
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--state" => match it.next() {
-                Some(v) => state = v.clone(),
-                None => {
-                    eprintln!("report-booted: --state needs a value");
-                    return ExitCode::FAILURE;
-                }
-            },
-            s if s.starts_with('-') => {
-                eprintln!("report-booted: unknown flag {s:?}");
-                return ExitCode::FAILURE;
-            }
+            "--state" => state = next_value(&mut it, "--state")?,
+            s if s.starts_with('-') => return Err(format!("unknown flag {s:?}")),
             s => kver = Some(s.to_string()),
         }
     }
@@ -344,28 +334,13 @@ fn report_booted(args: &[String]) -> ExitCode {
     let mut journal = VarJournal::new(state);
     let kver = match kver {
         Some(k) => k,
-        None => match journal.running_kver() {
-            Ok(Some(k)) => k,
-            Ok(None) => {
-                eprintln!("report-booted: running kernel unknown; pass <kver> explicitly");
-                return ExitCode::FAILURE;
-            }
-            Err(e) => {
-                eprintln!("report-booted: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
+        None => journal
+            .running_kver()
+            .map_err(|e| e.to_string())?
+            .ok_or("running kernel unknown; pass <kver> explicitly")?,
     };
 
     vlog!("boot-manager {VERSION}");
-    match journal.report_booted(&kver) {
-        Ok(()) => {
-            println!("marked {kver} booted-ok");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("report-booted: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    journal.report_booted(&kver).map_err(|e| e.to_string())?;
+    Ok(format!("marked {kver} booted-ok"))
 }
