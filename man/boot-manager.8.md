@@ -119,6 +119,12 @@ arguments.
     */etc/kernel/cmdline*, which would bake the build host's identity and root
     device into somebody else's image.
 
+    The initrd *tier* must be one that reads no modules, which today means
+    `none`. The compose pass extracts *vmlinuz* out of the image and nothing
+    else, so a generator would be handed an empty module tree and would still
+    produce an initrd -- one with no drivers in it, that the pass would then
+    point a boot entry at. The combination is refused before the pass runs.
+
 ## mount-modules
 
 `--state` *dir*

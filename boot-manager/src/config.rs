@@ -31,6 +31,21 @@ pub enum InitrdTier {
     Thin,
 }
 
+impl InitrdTier {
+    /// Whether this tier reads the kernel's module tree to build its initrd.
+    ///
+    /// Such a tier needs a fully materialized cache. The compose-time pass does
+    /// not provide one: it extracts `vmlinuz` out of the image and nothing else
+    /// (see [`crate::var_cache::ExtractMounter`]), so the module tree it would
+    /// read is an empty directory.
+    pub fn reads_modules(self) -> bool {
+        match self {
+            InitrdTier::None => false,
+            InitrdTier::Host | InitrdTier::Thin => true,
+        }
+    }
+}
+
 impl std::fmt::Display for InitrdTier {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {

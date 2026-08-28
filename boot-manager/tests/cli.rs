@@ -153,3 +153,48 @@ fn a_flag_missing_its_value_is_an_error_in_every_subcommand() {
         assert!(text.starts_with(args[0]), "{args:?} should be prefixed: {text}");
     }
 }
+
+/// The compose pass extracts vmlinuz and nothing else, so a generator would be
+/// handed an empty module tree -- and would still produce an initrd, with no
+/// drivers in it, that the pass then points a boot entry at. The image would
+/// fail at boot on somebody else's machine, so refuse the combination up front.
+#[test]
+fn offline_refuses_an_initrd_tier_that_reads_modules() {
+    let state = TempDir::new().unwrap();
+    let usr = TempDir::new().unwrap();
+    let boot = TempDir::new().unwrap();
+    let cfg = state.path().join("boot-manager.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "boot_root = \"{}\"\nentry_token = \"tok\"\ncmdline = \"root=LABEL=r ro\"\n\n\
+             [initrd]\ntier = \"host\"\ntemplate = [\"dracut\", \"{{output}}\"]\n",
+            boot.path().display()
+        ),
+    )
+    .unwrap();
+
+    let args = [
+        "update",
+        "--offline",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--state",
+        state.path().to_str().unwrap(),
+        "--usr",
+        usr.path().to_str().unwrap(),
+    ];
+    let out = run(&args);
+
+    assert!(!out.status.success(), "offline + host tier must not be accepted");
+    let text = stderr(&out);
+    assert!(text.contains("--offline"), "error should name the mode:\n{text}");
+    assert!(text.contains("host"), "error should name the tier:\n{text}");
+    assert!(!boot.path().join("loader").exists(), "the pass started anyway");
+
+    // The same config is fine on a live run -- it is the combination that is
+    // refused, not the tier.
+    let live: Vec<&str> = args.iter().copied().filter(|a| *a != "--offline").collect();
+    let text = stderr(&run(&live));
+    assert!(!text.contains("initrd tier"), "the host tier must be fine live:\n{text}");
+}

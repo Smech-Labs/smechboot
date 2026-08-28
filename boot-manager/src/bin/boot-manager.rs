@@ -79,6 +79,8 @@ usage:
       user namespace cannot do). Point --usr, --state and the config's
       boot_root into the tree being composed; entry_token and cmdline
       must be set in the config, since the host's are not the image's.
+      The initrd tier must be one that reads no modules (none): the
+      compose pass extracts only vmlinuz, so there is no module tree.
 
   boot-manager mount-modules [--state <dir>] [--modules-root <dir>]
       Serve the running kernel's modules from the cache at
@@ -244,7 +246,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
         },
         EfiVarEntryDefault::default(),
     );
-    let initrd = build_initrd(&cfg, &state)?;
+    let initrd = build_initrd(&cfg, &state, offline)?;
     let journal = VarJournal::new(state.clone());
     // No running kernel at build time -- ensure the keep-set, never reap.
     let journal = if offline { journal.with_running(RunningSource::Absent) } else { journal };
@@ -257,18 +259,30 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
 /// Build the configured initrd tier. Production always wires
 /// [`CommandGenerator`] behind the host tier.
 ///
-/// An unimplementable tier is rejected here rather than on first use: resolving
-/// happens per kernel, well after the pass has imported and mounted one, and a
-/// config typo should not leave a machine half-reconciled.
-fn build_initrd(cfg: &Config, state: &str) -> Result<InitrdBackend<CommandGenerator>, String> {
+/// A tier that cannot work in this mode is rejected here rather than on first
+/// use: resolving happens per kernel, well after the pass has imported and
+/// mounted one, and a config typo should not leave a machine half-reconciled.
+fn build_initrd(
+    cfg: &Config,
+    state: &str,
+    offline: bool,
+) -> Result<InitrdBackend<CommandGenerator>, String> {
     match cfg.initrd.tier {
+        InitrdTier::Thin => Err("initrd tier is \"thin\", which is not yet implemented".to_string()),
+        // Offline the cache is not materialized, so a generator would be handed
+        // an empty module tree and would still produce something -- an initrd
+        // with no drivers in it, which the pass would then point an entry at.
+        // The image only fails much later, at boot, on somebody else's machine.
+        tier if offline && tier.reads_modules() => Err(format!(
+            "--offline cannot use the {tier} initrd tier: the compose pass extracts only \
+             vmlinuz, so the module tree a generator would read is empty"
+        )),
         InitrdTier::None => Ok(InitrdBackend::None(NoInitrd)),
         InitrdTier::Host => Ok(InitrdBackend::Host(HostInitrd::new(
             state.to_string(),
             cfg.initrd.template.clone(),
             CommandGenerator,
         ))),
-        InitrdTier::Thin => Err("initrd tier is \"thin\", which is not yet implemented".to_string()),
     }
 }
 

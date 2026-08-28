@@ -126,6 +126,14 @@ configuration: offline there is no fallback to
 \f[I]/etc/machine\-id\f[R] and \f[I]/etc/kernel/cmdline\f[R], which
 would bake the build host\[aq]s identity and root device into somebody
 else\[aq]s image.
+.PP
+The initrd \f[I]tier\f[R] must be one that reads no modules, which today
+means \f[CR]none\f[R].
+The compose pass extracts \f[I]vmlinuz\f[R] out of the image and nothing
+else, so a generator would be handed an empty module tree and would
+still produce an initrd \-\- one with no drivers in it, that the pass
+would then point a boot entry at.
+The combination is refused before the pass runs.
 .RE
 .SS mount\-modules
 .TP

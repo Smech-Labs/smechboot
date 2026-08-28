@@ -133,6 +133,12 @@ run-time fallbacks are deliberately refused: the build host's
 fallback would bake the builder's identity and root device into somebody else's
 image. An image builder knows both values, so it must say so.
 
+The initrd *tier* must likewise be one that reads no modules, which today
+means `none`. The compose pass extracts *vmlinuz* and nothing else, so a
+generating tier would read an empty module tree and produce a driverless
+initrd; `boot-manager` refuses the combination rather than composing an image
+that fails at its first boot.
+
 *boot_root* should likewise point into the tree being composed, as should
 `--usr` and `--state`.
 

@@ -152,6 +152,13 @@ image\[aq]s, and a silent fallback would bake the builder\[aq]s identity
 and root device into somebody else\[aq]s image.
 An image builder knows both values, so it must say so.
 .PP
+The initrd \f[I]tier\f[R] must likewise be one that reads no modules,
+which today means \f[CR]none\f[R].
+The compose pass extracts \f[I]vmlinuz\f[R] and nothing else, so a
+generating tier would read an empty module tree and produce a driverless
+initrd; \f[CR]boot\-manager\f[R] refuses the combination rather than
+composing an image that fails at its first boot.
+.PP
 \f[I]boot_root\f[R] should likewise point into the tree being composed,
 as should \f[CR]\-\-usr\f[R] and \f[CR]\-\-state\f[R].
 .SH EXAMPLES
