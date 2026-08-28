@@ -36,16 +36,16 @@ MANPAGES := man/$(NAME).8 man/$(NAME).toml.5
 all: build
 
 build:
-	$(CARGO) build --workspace --release
+	$(CARGO) build --workspace --release --locked
 
 test:
-	$(CARGO) test --workspace
+	$(CARGO) test --workspace --locked
 
 # No fmt target: this tree is hand-formatted (wider than rustfmt's default and
 # not reproducible from any max_width), so `cargo fmt --check` would fail on
 # every file. Adopting rustfmt is a reformat-the-world decision, not a chore.
 clippy:
-	$(CARGO) clippy --workspace --all-targets -- -D warnings
+	$(CARGO) clippy --workspace --locked --all-targets -- -D warnings
 
 clean:
 	$(CARGO) clean
@@ -123,17 +123,27 @@ version-check: build
 	fi; \
 	echo "$$got"
 
-# make bump NEW=0.0.3 -- edit the workspace version and commit it. Tag after.
+# make bump NEW=0.0.5 -- edit the workspace version and commit it. Tag after.
+#
+# Cargo.lock carries the version too, and it is tracked because it is what
+# rust_plan reads to compute the lock closure. Bumping only Cargo.toml leaves
+# the lock a version behind, and every --locked build then refuses to run --
+# including distcheck, so the breakage would surface at release time. `cargo
+# metadata` re-resolves and rewrites the lock without compiling anything.
 bump:
 	@test -n "$(NEW)" || { echo "usage: make bump NEW=<version>" >&2; exit 1; }
-	@git diff --quiet -- Cargo.toml || { echo "Cargo.toml has uncommitted changes" >&2; exit 1; }
+	@git diff --quiet -- Cargo.toml Cargo.lock \
+		|| { echo "Cargo.toml or Cargo.lock has uncommitted changes" >&2; exit 1; }
 	sed -i 's/^version = "$(VERSION)"$$/version = "$(NEW)"/' Cargo.toml
+	$(CARGO) metadata --format-version 1 --offline >/dev/null
 	$(MAKE) --no-print-directory version | grep -qx '$(NEW)' \
 		|| { echo "bump did not take; check Cargo.toml" >&2; exit 1; }
-	git commit -m "release: $(NEW)" Cargo.toml
+	git commit -m "release: $(NEW)" Cargo.toml Cargo.lock
 	@echo "now: make test && make tag"
 
-# Tags are the bare version -- 0.0.2 and onward. (v0.0.1 predates the rule.)
+# Tags are the bare version, no `v` prefix -- 0.0.2 and onward; v0.0.1 predates
+# the rule. That string is not cosmetic: the packaging recipe fetches
+# <forge>/archive/<tag>.tar.gz, so the tag name is half the source URL.
 tag: version-check
 	@git diff --quiet && git diff --cached --quiet \
 		|| { echo "working tree is dirty; commit first" >&2; exit 1; }
@@ -173,8 +183,8 @@ FORCE:
 help:
 	@echo "boot-manager $(VERSION)"
 	@echo
-	@echo "  build          cargo build --release"
-	@echo "  test           cargo test --workspace"
+	@echo "  build          cargo build --release --locked"
+	@echo "  test           cargo test --workspace --locked"
 	@echo "  clippy         lint, warnings as errors"
 	@echo "  install        DESTDIR/PREFIX install: binary, units, man pages, docs"
 	@echo "  man            regenerate man pages from markdown (maintainer only)"
@@ -182,7 +192,7 @@ help:
 	@echo "  man-read       page through each rendered page"
 	@echo "  version        print the manifest version"
 	@echo "  version-check  assert the built binary agrees with the manifest"
-	@echo "  bump NEW=x.y.z bump the workspace version and commit it"
+	@echo "  bump NEW=x.y.z bump the version and commit it, lock included"
 	@echo "  tag            annotated tag $(VERSION), clean tree only"
 	@echo "  dist           $(TARBALL) + .sha256"
 	@echo "  distcheck      unpack the tarball elsewhere and run the suite"
