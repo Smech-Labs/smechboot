@@ -22,7 +22,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::kernel::Kernel;
+use crate::fsops;
+use crate::kernel::{self, Kernel};
 use crate::meta;
 use crate::store::{KernelArtifacts, KernelSource};
 use crate::Error;
@@ -44,16 +45,8 @@ impl UsrKernelSource {
         self.dir.join(format!("{kver}.erofs"))
     }
 
-    /// Directory entries, or empty when the directory does not exist yet -- a
-    /// valid state on a freshly composed system with no kernels installed.
     fn entries(&self) -> Result<Vec<fs::DirEntry>, Error> {
-        match fs::read_dir(&self.dir) {
-            Ok(rd) => rd
-                .map(|e| e.map_err(|e| Error::Store(format!("read {}: {e}", self.dir.display()))))
-                .collect(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(Error::Store(format!("read dir {}: {e}", self.dir.display()))),
-        }
+        fsops::read_dir_or_empty(&self.dir).map_err(Error::Store)
     }
 }
 
@@ -73,10 +66,9 @@ impl KernelSource for UsrKernelSource {
             if !self.erofs(kver).exists() {
                 continue;
             }
-            let path = entry.path();
-            let text = fs::read_to_string(&path).map_err(|e| Error::Store(format!("read {}: {e}", path.display())))?;
-            let (ktype, release) =
-                meta::parse(&text).map_err(|m| Error::Store(format!("{}: {m}", path.display())))?;
+            let Some((ktype, release)) = meta::read(&entry.path()).map_err(Error::Store)? else {
+                continue;
+            };
             out.push(Kernel::new(kver, ktype, release));
         }
         out.sort_by(|a, b| a.kver.cmp(&b.kver));
@@ -133,11 +125,7 @@ impl KernelSource for UsrKernelSource {
     }
 }
 
-/// Reject a kver that would escape the kernels dir; real kvers never contain
-/// these. Guards [`UsrKernelSource::artifacts`], which takes an external kver.
+/// Guards [`UsrKernelSource::artifacts`], which takes an external kver.
 fn valid_kver(kver: &str) -> Result<(), Error> {
-    if kver.is_empty() || kver == "." || kver == ".." || kver.contains('/') || kver.contains('\0') {
-        return Err(Error::Store(format!("invalid kver: {kver:?}")));
-    }
-    Ok(())
+    kernel::valid_kver(kver).map_err(Error::Store)
 }

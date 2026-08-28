@@ -9,6 +9,7 @@
 mod atomic;
 pub mod config;
 pub mod esp;
+mod fsops;
 pub mod host_initrd;
 pub mod initrd;
 pub mod journal;

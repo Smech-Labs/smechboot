@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::esp::EspWriter;
+use crate::fsops;
 use crate::initrd::InitrdArtifact;
 use crate::kernel::Kernel;
 use crate::vlog;
@@ -87,11 +88,14 @@ pub struct SystemdBootConfig {
 pub struct SystemdBootEsp<D: EntryDefault> {
     cfg: SystemdBootConfig,
     default: D,
+    /// Whether this pass has already written `loader.conf` (see
+    /// [`Self::ensure_loader_conf`]).
+    loader_conf_written: bool,
 }
 
 impl<D: EntryDefault> SystemdBootEsp<D> {
     pub fn new(cfg: SystemdBootConfig, default: D) -> Self {
-        SystemdBootEsp { cfg, default }
+        SystemdBootEsp { cfg, default, loader_conf_written: false }
     }
 
     fn entries_dir(&self) -> PathBuf {
@@ -133,14 +137,7 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
             return Ok(Some(settled));
         }
         let stem = self.entry_stem(kver);
-        let dir = self.entries_dir();
-        let rd = match fs::read_dir(&dir) {
-            Ok(rd) => rd,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(Error::Esp(format!("read {}: {e}", dir.display()))),
-        };
-        for ent in rd {
-            let ent = ent.map_err(|e| Error::Esp(format!("read {}: {e}", dir.display())))?;
+        for ent in fsops::read_dir_or_empty(&self.entries_dir()).map_err(Error::Esp)? {
             let name = ent.file_name();
             let Some(name) = name.to_str() else { continue };
             let Some(base) = name.strip_suffix(".conf") else { continue };
@@ -174,9 +171,9 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
     /// token (a foreign default is reported as unset so the manager re-seeds).
     fn kver_of(&self, entry_id: &str) -> Option<String> {
         let stem = entry_id.strip_suffix(".conf").unwrap_or(entry_id);
-        strip_counter(stem)
-            .strip_prefix(&format!("{}-", self.cfg.entry_token))
-            .map(str::to_string)
+        // entry_stem("") is the `<token>-` prefix entry_stem builds, so the parse
+        // side cannot drift from the format side.
+        strip_counter(stem).strip_prefix(&self.entry_stem("")).map(str::to_string)
     }
 
     fn entry_contents(&self, kernel: &Kernel, has_initrd: bool) -> String {
@@ -208,9 +205,17 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
         format!("default @saved\ntimeout {}\n", self.cfg.timeout)
     }
 
-    fn ensure_loader_conf(&self) -> Result<(), Error> {
+    /// `loader.conf` depends only on config, so one write per pass covers every
+    /// kernel -- `ensure` is called once per kept kernel and would otherwise
+    /// re-read the file off FAT each time.
+    fn ensure_loader_conf(&mut self) -> Result<(), Error> {
+        if self.loader_conf_written {
+            return Ok(());
+        }
         let path = self.cfg.boot_root.join("loader/loader.conf");
-        write_if_changed(&path, self.loader_conf_contents().as_bytes())
+        fsops::write_if_changed(&path, self.loader_conf_contents().as_bytes()).map_err(Error::Esp)?;
+        self.loader_conf_written = true;
+        Ok(())
     }
 }
 
@@ -223,35 +228,22 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
     ) -> Result<(), Error> {
         let kver = &kernel.kver;
         let dir = self.kernel_dir(kver);
-        mkdir_p(&dir)?;
+        fsops::mkdir_p(&dir).map_err(Error::Esp)?;
 
-        // Existence == correct bytes, because a unique kver pins this kernel's
-        // content; no recopy needed when the destination is already present.
-        let dst_linux = dir.join("linux");
-        if !dst_linux.exists() {
-            vlog!("esp: copy {} -> {}", vmlinuz.display(), dst_linux.display());
-            copy(vmlinuz, &dst_linux)?;
-        } else {
-            vlog!("esp: {} is already there", dst_linux.display());
-        }
+        copy_if_absent(vmlinuz, &dir.join("linux"))?;
         let dst_initrd = dir.join("initrd");
         match initrd {
-            Some(art) if !dst_initrd.exists() => {
-                vlog!("esp: copy {} -> {}", art.path.display(), dst_initrd.display());
-                copy(&art.path, &dst_initrd)?
-            }
-            Some(_) => vlog!("esp: {} is already there", dst_initrd.display()),
+            Some(art) => copy_if_absent(&art.path, &dst_initrd)?,
             // No-initrd tier: clear a copy left by a prior tiered config so the
             // entry never points at a dead file.
             None => {
                 if dst_initrd.exists() {
                     vlog!("esp: rm {} (no-initrd tier)", dst_initrd.display());
                 }
-                remove_file_idem(&dst_initrd)?
+                fsops::remove_file_idem(&dst_initrd).map_err(Error::Esp)?
             }
         }
 
-        mkdir_p(&self.entries_dir())?;
         // Whatever name the entry carries now -- writing to a reconstructed
         // path would resurrect a settled entry under its old counted name and
         // start the countdown over on every pass.
@@ -260,7 +252,9 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
             None => self.entries_dir().join(self.fresh_entry_name(kernel)),
         };
         vlog!("esp: entry {}", entry.display());
-        write_if_changed(&entry, self.entry_contents(kernel, initrd.is_some()).as_bytes())?;
+        // write_if_changed creates loader/entries as the entry's parent.
+        fsops::write_if_changed(&entry, self.entry_contents(kernel, initrd.is_some()).as_bytes())
+            .map_err(Error::Esp)?;
 
         self.ensure_loader_conf()
     }
@@ -270,9 +264,10 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
             .find_entry(&kernel.kver)?
             .unwrap_or_else(|| self.settled_path(&kernel.kver));
         vlog!("esp: rm {}", entry.display());
-        remove_file_idem(&entry)?;
-        vlog!("esp: rm -r {}", self.kernel_dir(&kernel.kver).display());
-        remove_dir_idem(&self.kernel_dir(&kernel.kver))
+        fsops::remove_file_idem(&entry).map_err(Error::Esp)?;
+        let dir = self.kernel_dir(&kernel.kver);
+        vlog!("esp: rm -r {}", dir.display());
+        fsops::remove_dir_idem(&dir).map_err(Error::Esp)
     }
 
     fn default_entry(&self) -> Result<Option<String>, Error> {
@@ -377,41 +372,13 @@ fn is_counter(s: &str) -> bool {
     digits(left) && done.is_none_or(digits)
 }
 
-fn mkdir_p(dir: &Path) -> Result<(), Error> {
-    fs::create_dir_all(dir).map_err(|e| Error::Esp(format!("mkdir {}: {e}", dir.display())))
-}
-
-fn copy(src: &Path, dst: &Path) -> Result<(), Error> {
-    fs::copy(src, dst)
-        .map(|_| ())
-        .map_err(|e| Error::Esp(format!("copy {} -> {}: {e}", src.display(), dst.display())))
-}
-
-/// Write only when the contents differ, honoring the "writes on change" rule.
-fn write_if_changed(path: &Path, contents: &[u8]) -> Result<(), Error> {
-    if let Ok(existing) = fs::read(path) {
-        if existing == contents {
-            return Ok(());
-        }
+/// Copy onto `$BOOT` only when the destination is absent: a unique kver pins
+/// this kernel's bytes, so an existing file is already the right one.
+fn copy_if_absent(src: &Path, dst: &Path) -> Result<(), Error> {
+    if dst.exists() {
+        vlog!("esp: {} is already there", dst.display());
+        return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        mkdir_p(parent)?;
-    }
-    crate::atomic::write(path, contents).map_err(|e| Error::Esp(format!("write {}: {e}", path.display())))
-}
-
-fn remove_file_idem(path: &Path) -> Result<(), Error> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::Esp(format!("rm {}: {e}", path.display()))),
-    }
-}
-
-fn remove_dir_idem(path: &Path) -> Result<(), Error> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::Esp(format!("rm -r {}: {e}", path.display()))),
-    }
+    vlog!("esp: copy {} -> {}", src.display(), dst.display());
+    fsops::copy(src, dst).map_err(Error::Esp)
 }

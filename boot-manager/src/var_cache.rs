@@ -26,11 +26,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::kernel::Kernel;
+use crate::fsops;
+use crate::kernel::{self, Kernel};
 use crate::meta;
 use crate::store::{KernelArtifacts, KernelCache};
 use crate::vlog;
 use crate::Error;
+
+/// Where `vmlinuz` sits inside a kernel image (see
+/// `docs/KERNEL-PACKAGE-CONTRACT.md`). The cache path and the compose-time
+/// extractor must name the same file, so they share this.
+const IMAGE_VMLINUZ: &str = "vmlinuz";
 
 /// The privileged mount operations, factored out so the cache itself is pure
 /// filesystem logic. A target is identified by its mount-point path.
@@ -94,29 +100,31 @@ impl<M: Mounter> VarKernelCache<M> {
     fn lower_modules(&self, kver: &str) -> PathBuf {
         self.image_mnt(kver).join("lib/modules").join(kver)
     }
+
+    fn unmount_if_mounted(&mut self, target: &Path) -> Result<(), Error> {
+        if self.mounter.is_mounted(target)? {
+            vlog!("umount {}", target.display());
+            self.mounter.unmount(target)?;
+        }
+        Ok(())
+    }
 }
 
 impl<M: Mounter> KernelCache for VarKernelCache<M> {
     fn list(&self) -> Result<Vec<Kernel>, Error> {
-        let entries = match fs::read_dir(&self.dir) {
-            Ok(rd) => rd,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(Error::Store(format!("read dir {}: {e}", self.dir.display()))),
-        };
         let mut out = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|e| Error::Store(format!("read {}: {e}", self.dir.display())))?;
+        for entry in fsops::read_dir_or_empty(&self.dir).map_err(Error::Store)? {
             let name = entry.file_name();
             let Some(kver) = name.to_str() else { continue };
             // A cache entry counts only once its bytes and metadata are both
-            // present -- guards against a half-imported or half-reaped dir.
-            if !self.image_erofs(kver).exists() || !self.meta_file(kver).exists() {
+            // present -- guards against a half-imported or half-reaped dir. The
+            // meta read below is the other half of that check.
+            if !self.image_erofs(kver).exists() {
                 continue;
             }
-            let path = self.meta_file(kver);
-            let text = fs::read_to_string(&path).map_err(|e| Error::Store(format!("read {}: {e}", path.display())))?;
-            let (ktype, release) =
-                meta::parse(&text).map_err(|m| Error::Store(format!("{}: {m}", path.display())))?;
+            let Some((ktype, release)) = meta::read(&self.meta_file(kver)).map_err(Error::Store)? else {
+                continue;
+            };
             out.push(Kernel::new(kver, ktype, release));
         }
         out.sort_by(|a, b| a.kver.cmp(&b.kver));
@@ -128,27 +136,14 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         valid_kver(kver)?;
         mkdir_p(&self.kdir(kver))?;
 
-        // A unique kver pins the bytes, so an existing copy is the right copy --
-        // copying is skipped when the destination is already present, which is
-        // what makes import cheap and idempotent. (A same-fs backend may later
-        // reflink here; a plain byte-copy is the always-correct baseline.)
-        let dst = self.image_erofs(kver);
-        if !dst.exists() {
-            vlog!("copy {} -> {}", from.image.display(), dst.display());
-            copy(&from.image, &dst)?;
-        } else {
-            vlog!("copy skipped, {} is already there", dst.display());
-        }
+        copy_if_absent(&from.image, &self.image_erofs(kver))?;
         if let Some(devel) = &from.devel {
-            let dst = self.devel_erofs(kver);
-            if !dst.exists() {
-                vlog!("copy {} -> {}", devel.display(), dst.display());
-                copy(devel, &dst)?;
-            }
+            copy_if_absent(devel, &self.devel_erofs(kver))?;
         }
         // Persist metadata so list()/reap work without /usr, which an upgrade
         // may already have reaped.
-        write_if_changed(&self.meta_file(kver), meta::render(&kernel.ktype, kernel.release).as_bytes())
+        fsops::write_if_changed(&self.meta_file(kver), meta::render(&kernel.ktype, kernel.release).as_bytes())
+            .map_err(Error::Store)
     }
 
     fn materialize(&mut self, kver: &str) -> Result<(), Error> {
@@ -185,23 +180,16 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         valid_kver(kver)?;
         // Tear down top-down: the overlay's lower lives inside the image mount,
         // so the overlay must go before the image.
-        let modules_mnt = self.modules_mnt(kver);
-        if self.mounter.is_mounted(&modules_mnt)? {
-            vlog!("umount {}", modules_mnt.display());
-            self.mounter.unmount(&modules_mnt)?;
-        }
-        let image_mnt = self.image_mnt(kver);
-        if self.mounter.is_mounted(&image_mnt)? {
-            vlog!("umount {}", image_mnt.display());
-            self.mounter.unmount(&image_mnt)?;
-        }
-        vlog!("rm -r {}", self.kdir(kver).display());
-        remove_dir_idem(&self.kdir(kver))
+        self.unmount_if_mounted(&self.modules_mnt(kver))?;
+        self.unmount_if_mounted(&self.image_mnt(kver))?;
+        let kdir = self.kdir(kver);
+        vlog!("rm -r {}", kdir.display());
+        fsops::remove_dir_idem(&kdir).map_err(Error::Store)
     }
 
     fn vmlinuz(&self, kver: &str) -> Result<PathBuf, Error> {
         valid_kver(kver)?;
-        Ok(self.image_mnt(kver).join("vmlinuz"))
+        Ok(self.image_mnt(kver).join(IMAGE_VMLINUZ))
     }
 
     fn modules_dir(&self, kver: &str) -> Result<PathBuf, Error> {
@@ -336,12 +324,12 @@ impl Mounter for ExtractMounter {
         // With --path naming a single file, --extract is the output FILE rather
         // than a directory to unpack into.
         run(Command::new(&self.extractor)
-            .arg(format!("--extract={}", target.join("vmlinuz").display()))
-            .arg("--path=/vmlinuz")
+            .arg(format!("--extract={}", target.join(IMAGE_VMLINUZ).display()))
+            .arg(format!("--path=/{IMAGE_VMLINUZ}"))
             .arg("--overwrite")
             .arg("--no-preserve-owner")
             .arg(image))?;
-        if !target.join("vmlinuz").exists() {
+        if !target.join(IMAGE_VMLINUZ).exists() {
             return Err(Error::Store(format!(
                 "{} extracted no vmlinuz from {}",
                 self.extractor.display(),
@@ -376,7 +364,7 @@ impl Mounter for ExtractMounter {
     /// "Already materialized", which for this backend means the extraction
     /// already happened -- what makes a repeated compose pass a no-op.
     fn is_mounted(&self, target: &Path) -> Result<bool, Error> {
-        Ok(target.join("vmlinuz").exists())
+        Ok(target.join(IMAGE_VMLINUZ).exists())
     }
 }
 
@@ -483,39 +471,22 @@ impl Mounter for MemoryMounter {
 // --- filesystem helpers -----------------------------------------------------
 
 fn mkdir_p(dir: &Path) -> Result<(), Error> {
-    fs::create_dir_all(dir).map_err(|e| Error::Store(format!("mkdir {}: {e}", dir.display())))
+    fsops::mkdir_p(dir).map_err(Error::Store)
 }
 
-fn copy(src: &Path, dst: &Path) -> Result<(), Error> {
-    fs::copy(src, dst)
-        .map(|_| ())
-        .map_err(|e| Error::Store(format!("copy {} -> {}: {e}", src.display(), dst.display())))
-}
-
-fn write_if_changed(path: &Path, contents: &[u8]) -> Result<(), Error> {
-    if let Ok(existing) = fs::read(path) {
-        if existing == contents {
-            return Ok(());
-        }
+/// Copy only when the destination is absent. A unique kver pins the bytes, so an
+/// existing copy is the right copy -- which is what makes `import` cheap and
+/// idempotent. (A same-fs backend may later reflink here; a plain byte-copy is
+/// the always-correct baseline.)
+fn copy_if_absent(src: &Path, dst: &Path) -> Result<(), Error> {
+    if dst.exists() {
+        vlog!("copy skipped, {} is already there", dst.display());
+        return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        mkdir_p(parent)?;
-    }
-    crate::atomic::write(path, contents).map_err(|e| Error::Store(format!("write {}: {e}", path.display())))
+    vlog!("copy {} -> {}", src.display(), dst.display());
+    fsops::copy(src, dst).map_err(Error::Store)
 }
 
-fn remove_dir_idem(path: &Path) -> Result<(), Error> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::Store(format!("rm -r {}: {e}", path.display()))),
-    }
-}
-
-/// Reject a kver that would escape the cache dir; real kvers never contain these.
 fn valid_kver(kver: &str) -> Result<(), Error> {
-    if kver.is_empty() || kver == "." || kver == ".." || kver.contains('/') || kver.contains('\0') {
-        return Err(Error::Store(format!("invalid kver: {kver:?}")));
-    }
-    Ok(())
+    kernel::valid_kver(kver).map_err(Error::Store)
 }

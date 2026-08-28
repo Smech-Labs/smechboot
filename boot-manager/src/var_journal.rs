@@ -14,6 +14,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::journal::BootJournal;
+use crate::kernel;
+use crate::runtime::OSRELEASE;
 use crate::vlog;
 use crate::Error;
 
@@ -39,7 +41,7 @@ impl VarJournal {
     pub fn new(state_dir: impl Into<PathBuf>) -> Self {
         VarJournal {
             state_dir: state_dir.into(),
-            running: RunningSource::Proc(PathBuf::from("/proc/sys/kernel/osrelease")),
+            running: RunningSource::Proc(PathBuf::from(OSRELEASE)),
         }
     }
 
@@ -59,12 +61,9 @@ impl VarJournal {
     }
 }
 
-/// Reject anything that would escape the markers dir; kvers never contain these.
+/// Guards the markers dir against an externally-supplied kver.
 fn valid_kver(kver: &str) -> Result<(), Error> {
-    if kver.is_empty() || kver == "." || kver == ".." || kver.contains('/') || kver.contains('\0') {
-        return Err(Error::Journal(format!("invalid kver: {kver:?}")));
-    }
-    Ok(())
+    kernel::valid_kver(kver).map_err(Error::Journal)
 }
 
 impl BootJournal for VarJournal {

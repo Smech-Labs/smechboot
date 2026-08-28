@@ -33,3 +33,14 @@ impl Kernel {
         self
     }
 }
+
+/// Reject a kver that would escape a per-kver directory; real kvers never
+/// contain these. Every backend that turns an externally-supplied kver into a
+/// path guards with this, wrapping the message in its own [`crate::Error`]
+/// variant.
+pub fn valid_kver(kver: &str) -> Result<(), String> {
+    if kver.is_empty() || kver == "." || kver == ".." || kver.contains('/') || kver.contains('\0') {
+        return Err(format!("invalid kver: {kver:?}"));
+    }
+    Ok(())
+}

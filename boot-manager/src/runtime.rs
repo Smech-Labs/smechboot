@@ -27,6 +27,10 @@ use crate::Error;
 /// `request_module` call, and on a usrmerge system it resolves there anyway.
 pub const MODULES_ROOT: &str = "/lib/modules";
 
+/// Where the running `uname -r` is read from. Owned here, so the CLI and the
+/// journal cannot drift apart on it.
+pub const OSRELEASE: &str = "/proc/sys/kernel/osrelease";
+
 /// Result of one pass, for the caller to log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountReport {

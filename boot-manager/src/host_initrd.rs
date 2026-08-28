@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::initrd::{InitrdArtifact, InitrdProvider};
-use crate::kernel::Kernel;
+use crate::kernel::{self, Kernel};
 use crate::vlog;
 use crate::Error;
 
@@ -121,13 +121,10 @@ fn inputs_key(kver: &str, template: &[String]) -> String {
     format!("{h:016x}")
 }
 
-/// Reject a kver that would escape the initrd cache dir; guards the external
-/// kver on [`HostInitrd::resolve`], mirroring the other backends.
+/// Guards the initrd cache dir against the external kver on
+/// [`HostInitrd::resolve`], mirroring the other backends.
 fn valid_kver(kver: &str) -> Result<(), Error> {
-    if kver.is_empty() || kver == "." || kver == ".." || kver.contains('/') || kver.contains('\0') {
-        return Err(Error::Initrd(format!("invalid kver: {kver:?}")));
-    }
-    Ok(())
+    kernel::valid_kver(kver).map_err(Error::Initrd)
 }
 
 /// Real generator: spawns the argv as a subprocess and requires success.
