@@ -58,8 +58,12 @@ install: build
 	for unit in systemd/*.service; do \
 		$(INSTALL) -D -m 0644 $$unit $(DESTDIR)$(UNITDIR)/$${unit#systemd/} || exit 1; \
 	done
-	$(INSTALL) -D -m 0644 man/$(NAME).8 $(DESTDIR)$(MANDIR)/man8/$(NAME).8
-	$(INSTALL) -D -m 0644 man/$(NAME).toml.5 $(DESTDIR)$(MANDIR)/man5/$(NAME).toml.5
+	@for f in man/*.[0-9]; do \
+		test -e "$$f" || continue; \
+		sec=$${f##*.}; \
+		$(INSTALL) -D -m 0644 "$$f" \
+			$(DESTDIR)$(MANDIR)/man$$sec/$${f#man/} || exit 1; \
+	done
 	$(INSTALL) -D -m 0644 README.md $(DESTDIR)$(DOCDIR)/README.md
 	$(INSTALL) -D -m 0644 COPYING $(DESTDIR)$(DOCDIR)/COPYING
 
