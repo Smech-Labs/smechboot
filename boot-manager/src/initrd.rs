@@ -35,8 +35,9 @@ pub struct InitrdArtifact {
     /// Filesystem path to the assembled initrd.
     pub path: PathBuf,
     /// Hash of the inputs that produced it (kver, engine, config, microcode
-    /// set). Lets `update` skip regeneration and the ESP detect an unchanged
-    /// copy.
+    /// set). It names the cache file, so a generating backend detects its own
+    /// hit by path and reaps the entries whose key no longer matches; `update`
+    /// and the ESP go by existence and never read it.
     pub key: String,
 }
 

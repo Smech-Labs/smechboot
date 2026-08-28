@@ -80,11 +80,11 @@ impl<G: Generator> InitrdProvider for HostInitrd<G> {
             return Ok(Some(InitrdArtifact { path: out, key }));
         }
 
-        fs::create_dir_all(&kdir).map_err(|e| Error::Initrd(format!("mkdir {}: {e}", kdir.display())))?;
+        crate::fsops::mkdir_p(&kdir).map_err(Error::Initrd)?;
         // Reap initrds from superseded inputs (e.g. a changed template) so a
         // kver's cache dir never accumulates.
-        for entry in fs::read_dir(&kdir).map_err(|e| Error::Initrd(format!("read {}: {e}", kdir.display())))? {
-            let path = entry.map_err(|e| Error::Initrd(format!("read {}: {e}", kdir.display())))?.path();
+        for entry in crate::fsops::read_dir_or_empty(&kdir).map_err(Error::Initrd)? {
+            let path = entry.path();
             if path != out {
                 vlog!("initrd: rm superseded {}", path.display());
                 let _ = fs::remove_file(&path);
