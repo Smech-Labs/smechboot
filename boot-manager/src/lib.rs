@@ -42,8 +42,11 @@ pub use var_cache::{
     ExtractMounter, MemoryMounter, Mounter, MounterBackend, SystemMounter, VarKernelCache,
 };
 pub use var_journal::{RunningSource, VarJournal};
-pub use policy::{compute_keep_set, Keep, KeepDecision, KeepReason, RetentionConfig};
-pub use runtime::{mount_running_modules, running_kver, MountReport, MODULES_ROOT};
+pub use policy::{
+    choose_default, compute_keep_set, DefaultChoice, Keep, KeepDecision, KeepReason,
+    RetentionConfig,
+};
+pub use runtime::{mount_running_modules, running_kver, MountReport, MODULES_ROOT, OSRELEASE};
 
 #[derive(Debug)]
 pub enum Error {

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::esp::EspWriter;
 use crate::initrd::InitrdProvider;
 use crate::journal::BootJournal;
-use crate::policy::{compute_keep_set, KeepReason, RetentionConfig};
+use crate::policy::{choose_default, compute_keep_set, DefaultChoice, KeepReason, RetentionConfig};
 use crate::store::{KernelCache, KernelSource};
 use crate::vlog;
 use crate::Error;
@@ -48,13 +48,10 @@ where
         // A kept kernel can live in the cache (durable) or in `/usr` (current),
         // and the cache alone outlives a `/usr` reaped by an upgrade -- so the
         // candidate set is the union of both, deduplicated by kver.
-        let cached_kernels = self.cache.list()?;
-        let cached: BTreeSet<String> = cached_kernels.iter().map(|k| k.kver.clone()).collect();
+        let mut known: BTreeMap<String, _> =
+            self.cache.list()?.into_iter().map(|k| (k.kver.clone(), k)).collect();
+        let cached: BTreeSet<String> = known.keys().cloned().collect();
         vlog!("cache: {}", list_or_none(cached.iter().map(String::as_str)));
-        let mut known: BTreeMap<String, _> = BTreeMap::new();
-        for k in cached_kernels {
-            known.insert(k.kver.clone(), k);
-        }
         let from_usr = self.source.list()?;
         vlog!("usr:   {}", list_or_none(from_usr.iter().map(|k| k.kver.as_str())));
         for k in from_usr {
@@ -77,8 +74,11 @@ where
         }
         let decision = compute_keep_set(&kernels, running.as_deref(), &tips, &self.cfg);
         for keep in &decision.keep {
-            let why: Vec<String> = keep.reasons.iter().map(|r| r.to_string()).collect();
-            vlog!("keep {} ({})", keep.kernel.kver, why.join("+"));
+            vlog!(
+                "keep {} ({})",
+                keep.kernel.kver,
+                keep.reasons.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("+")
+            );
         }
         for k in &decision.reap {
             vlog!("reap {}", k.kver);
@@ -116,33 +116,33 @@ where
             report.kept.push(kver.clone());
         }
 
-        // Default selection. systemd-boot uses `default @saved`, so a user's
-        // interactive pick persists in firmware. We only seed the saved default
-        // (to the running type's tip) when it is unset, or repair it when the
-        // saved entry has been reaped -- never clobbering a still-valid choice.
-        if let Some(run) = running.as_deref() {
-            let run_type = kernels.iter().find(|k| k.kver == run).map(|k| k.ktype.clone());
-            if let Some(t) = run_type {
-                let saved = self.esp.default_entry()?;
-                let saved_kept =
-                    saved.as_deref().is_some_and(|d| decision.keep.iter().any(|kp| kp.kernel.kver == d));
-                if saved_kept {
-                    vlog!("default: keeping the saved pick {}", saved.as_deref().unwrap_or("--"));
-                    report.default = saved;
-                } else if let Some(def) = decision
-                    .keep
-                    .iter()
-                    .find(|kp| kp.kernel.ktype == t && kp.reasons.contains(&KeepReason::Tip))
-                {
+        // The rule itself lives in policy; this only reads the saved pick and
+        // applies the answer. Skipped entirely when the running kernel is not a
+        // candidate -- which is also what keeps a compose-time pass from ever
+        // touching the build host's firmware.
+        let running_ktype = decision
+            .keep
+            .iter()
+            .find(|kp| kp.reasons.contains(&KeepReason::Running))
+            .map(|kp| kp.kernel.ktype.clone());
+        if let Some(t) = running_ktype {
+            let saved = self.esp.default_entry()?;
+            match choose_default(&decision, Some(&t), saved.as_deref()) {
+                DefaultChoice::Keep(d) => {
+                    vlog!("default: keeping the saved pick {d}");
+                    report.default = Some(d.to_string());
+                }
+                DefaultChoice::Seed(k) => {
                     vlog!(
                         "default: {} was {}; seeding the {t} tip {}",
                         if saved.is_some() { "saved pick reaped" } else { "unset" },
                         saved.as_deref().unwrap_or("--"),
-                        def.kernel.kver
+                        k.kver
                     );
-                    self.esp.set_default(def.kernel)?;
-                    report.default = Some(def.kernel.kver.clone());
-                } else {
+                    self.esp.set_default(k)?;
+                    report.default = Some(k.kver.clone());
+                }
+                DefaultChoice::Leave => {
                     vlog!("default: no kept {t} tip to seed from; leaving it alone");
                 }
             }
@@ -165,9 +165,10 @@ where
     }
 }
 
-/// Comma-joined kvers for trace, or `--` when there are none.
-fn list_or_none<'a>(items: impl Iterator<Item = &'a str>) -> String {
-    let joined = items.collect::<Vec<_>>().join(", ");
+/// Comma-joined kvers, or `--` when there are none. Shared with the CLI, so the
+/// trace and the `update` report render an empty list the same way.
+pub fn list_or_none<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
+    let joined = items.into_iter().collect::<Vec<_>>().join(", ");
     if joined.is_empty() {
         "--".to_string()
     } else {

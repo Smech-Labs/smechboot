@@ -122,3 +122,44 @@ pub fn compute_keep_set<'a>(
 
     KeepDecision { keep, reap }
 }
+
+/// What to do with the saved default boot entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultChoice<'a> {
+    /// The saved pick is still in the keep-set: honor it, write nothing.
+    Keep(&'a str),
+    /// Seed the saved default to this kernel (unset, or the saved one was reaped).
+    Seed(&'a Kernel),
+    /// Nothing to seed from; leave whatever is there alone.
+    Leave,
+}
+
+/// Choose the saved default entry.
+///
+/// systemd-boot uses `default @saved`, so a user's interactive pick persists in
+/// firmware. We only seed it when it is unset, or repair it when the saved entry
+/// has been reaped -- never clobbering a still-valid choice. The seed is the tip
+/// of the *running* kernel's type, so a repair keeps the user on the flavor they
+/// are actually running.
+///
+/// `running_ktype` is None when the running kernel is unknown or is not among
+/// the candidates, which leaves the default untouched.
+pub fn choose_default<'a>(
+    decision: &KeepDecision<'a>,
+    running_ktype: Option<&str>,
+    saved: Option<&'a str>,
+) -> DefaultChoice<'a> {
+    let Some(ktype) = running_ktype else {
+        return DefaultChoice::Leave;
+    };
+    if let Some(d) = saved {
+        if decision.keep.iter().any(|kp| kp.kernel.kver == d) {
+            return DefaultChoice::Keep(d);
+        }
+    }
+    decision
+        .keep
+        .iter()
+        .find(|kp| kp.kernel.ktype == ktype && kp.reasons.contains(&KeepReason::Tip))
+        .map_or(DefaultChoice::Leave, |kp| DefaultChoice::Seed(kp.kernel))
+}
