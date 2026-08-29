@@ -52,6 +52,10 @@ Read them before installing with `make man`. Both are installed by
 `make install`; `docs/DESIGN.md` and `docs/KERNEL-PACKAGE-CONTRACT.md` carry
 the plan and the kernel-package layout they assume.
 
+`SECURITY.md` is the security posture: what boot-manager trusts, why a reap can
+never leave the machine unbootable, and the one gap that is still open (the
+copied-out image is not verified before it is mounted).
+
 ## Install and release
 
 The Makefile carries the packaging chores:
