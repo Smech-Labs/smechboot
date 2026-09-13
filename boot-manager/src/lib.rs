@@ -39,7 +39,8 @@ pub use systemd_boot::{
 };
 pub use usr_source::UsrKernelSource;
 pub use var_cache::{
-    ExtractMounter, MemoryMounter, Mounter, MounterBackend, SystemMounter, VarKernelCache,
+    ExtractMounter, FallbackMounter, MemoryMounter, Mounter, MounterBackend, SystemMounter,
+    VarKernelCache,
 };
 pub use var_journal::{RunningSource, VarJournal};
 pub use policy::{

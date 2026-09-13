@@ -40,6 +40,11 @@ where
         Manager { source, cache, esp, initrd, journal, cfg }
     }
 
+    /// The cache backend, for the caller to inspect after a pass.
+    pub fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
     /// One reconcile pass: copy every kept kernel out of `/usr` into the cache
     /// and onto the ESP, then -- only if the running kernel is known -- reap
     /// everything outside the keep-set from both the ESP and the cache. `/usr`

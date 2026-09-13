@@ -26,6 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::config::InitrdTier;
 use crate::fsops;
 use crate::kernel::{self, Kernel};
 use crate::meta;
@@ -53,6 +54,11 @@ pub trait Mounter {
     fn unmount(&mut self, target: &Path) -> Result<(), Error>;
     /// Whether something is currently mounted at `target` -- the idempotency check.
     fn is_mounted(&self, target: &Path) -> Result<bool, Error>;
+    /// Image mount points this backend read `vmlinuz` out of because the real
+    /// mount failed. Empty for every backend but [`FallbackMounter`].
+    fn fallbacks(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
 }
 
 pub struct VarKernelCache<M: Mounter> {
@@ -70,6 +76,16 @@ impl<M: Mounter> VarKernelCache<M> {
     /// The mount backend, for inspection in tests and dry runs.
     pub fn mounter(&self) -> &M {
         &self.mounter
+    }
+
+    /// Kept kernels whose image could not be mounted and had `vmlinuz` read out
+    /// instead: bootable, but with no module tree until they are running.
+    pub fn extracted_kvers(&self) -> Vec<String> {
+        self.mounter
+            .fallbacks()
+            .iter()
+            .filter_map(|t| t.parent()?.file_name()?.to_str().map(str::to_string))
+            .collect()
     }
 
     fn kdir(&self, kver: &str) -> PathBuf {
@@ -356,7 +372,8 @@ fn cmdline(cmd: &Command) -> String {
 /// The consequence is that a compose-time `update` promises a *bootable menu*,
 /// not a fully resident cache. That is the correct division: the entry points
 /// at a kernel whose bytes are on the ESP, and the cache completes itself when
-/// the system first runs. Do not use this backend on a live system.
+/// the system first runs. Do not use this backend on a live system, except as
+/// the fallback half of [`FallbackMounter`].
 #[derive(Debug, Clone)]
 pub struct ExtractMounter {
     extractor: PathBuf,
@@ -426,6 +443,81 @@ impl Mounter for ExtractMounter {
     }
 }
 
+// --- live fallback backend --------------------------------------------------
+
+/// [`Mounter`] for a live `update` whose running kernel may not be able to read
+/// every image it keeps.
+///
+/// An image packed with a compressor the running kernel was built without -- a
+/// zstd kernel image arriving on a host still running a kernel that lacks
+/// `EROFS_FS_ZIP_ZSTD` -- fails to loop-mount. Left there, that aborts the whole
+/// pass, the new kernel never reaches the menu, and the host is stranded on a
+/// kernel that can never read the image it needs. So a refused mount falls back
+/// to [`ExtractMounter`]: `fsck.erofs` carries its own decompressors and reads
+/// `vmlinuz` out, and no overlay is stacked over the module tree that was never
+/// read. The entry is bootable, and `mount-modules` mounts the image for real
+/// once that kernel is the one running.
+///
+/// `is_mounted` answers from the primary alone, so every later pass retries the
+/// real mount and the cache completes itself as soon as the running kernel can
+/// read the image. Only sound with an initrd tier that reads no modules; see
+/// [`MounterBackend::live`].
+#[derive(Debug)]
+pub struct FallbackMounter<P: Mounter> {
+    primary: P,
+    extract: ExtractMounter,
+    extracted: BTreeSet<PathBuf>,
+}
+
+impl<P: Mounter> FallbackMounter<P> {
+    pub fn new(primary: P, extract: ExtractMounter) -> Self {
+        FallbackMounter { primary, extract, extracted: BTreeSet::new() }
+    }
+
+    /// The backend tried first, for inspection in tests.
+    pub fn primary(&self) -> &P {
+        &self.primary
+    }
+}
+
+impl<P: Mounter> Mounter for FallbackMounter<P> {
+    fn mount_erofs(&mut self, image: &Path, target: &Path) -> Result<(), Error> {
+        let refused = match self.primary.mount_erofs(image, target) {
+            Ok(()) => return Ok(()),
+            Err(e) => e,
+        };
+        vlog!("mount of {} failed ({refused}); reading vmlinuz out instead", image.display());
+        self.extract
+            .mount_erofs(image, target)
+            .map_err(|e| Error::Store(format!("{refused}; extracting vmlinuz instead also failed: {e}")))?;
+        self.extracted.insert(target.to_path_buf());
+        Ok(())
+    }
+
+    fn mount_overlay(&mut self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<(), Error> {
+        if self.extracted.iter().any(|t| lower.starts_with(t)) {
+            return self.extract.mount_overlay(lower, upper, work, target);
+        }
+        self.primary.mount_overlay(lower, upper, work, target)
+    }
+
+    fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
+        self.primary.bind(source, target)
+    }
+
+    fn unmount(&mut self, target: &Path) -> Result<(), Error> {
+        self.primary.unmount(target)
+    }
+
+    fn is_mounted(&self, target: &Path) -> Result<bool, Error> {
+        self.primary.is_mounted(target)
+    }
+
+    fn fallbacks(&self) -> Vec<PathBuf> {
+        self.extracted.iter().cloned().collect()
+    }
+}
+
 // --- backend selection ------------------------------------------------------
 
 /// The [`Mounter`] an `update` pass runs with, chosen once at startup so the
@@ -434,6 +526,21 @@ impl Mounter for ExtractMounter {
 pub enum MounterBackend {
     System(SystemMounter),
     Extract(ExtractMounter),
+    Fallback(FallbackMounter<SystemMounter>),
+}
+
+impl MounterBackend {
+    /// The backend for a live `update`. The extraction fallback is taken only
+    /// when the initrd tier reads no modules: a generator handed the empty tree
+    /// of a kernel that was read out rather than mounted would build an initrd
+    /// with no drivers in it, and the entry would point at it.
+    pub fn live(tier: InitrdTier) -> Self {
+        if tier.reads_modules() {
+            MounterBackend::System(SystemMounter::default())
+        } else {
+            MounterBackend::Fallback(FallbackMounter::new(SystemMounter::default(), ExtractMounter::default()))
+        }
+    }
 }
 
 impl Mounter for MounterBackend {
@@ -441,30 +548,41 @@ impl Mounter for MounterBackend {
         match self {
             MounterBackend::System(m) => m.mount_erofs(image, target),
             MounterBackend::Extract(m) => m.mount_erofs(image, target),
+            MounterBackend::Fallback(m) => m.mount_erofs(image, target),
         }
     }
     fn mount_overlay(&mut self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<(), Error> {
         match self {
             MounterBackend::System(m) => m.mount_overlay(lower, upper, work, target),
             MounterBackend::Extract(m) => m.mount_overlay(lower, upper, work, target),
+            MounterBackend::Fallback(m) => m.mount_overlay(lower, upper, work, target),
         }
     }
     fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
         match self {
             MounterBackend::System(m) => m.bind(source, target),
             MounterBackend::Extract(m) => m.bind(source, target),
+            MounterBackend::Fallback(m) => m.bind(source, target),
         }
     }
     fn unmount(&mut self, target: &Path) -> Result<(), Error> {
         match self {
             MounterBackend::System(m) => m.unmount(target),
             MounterBackend::Extract(m) => m.unmount(target),
+            MounterBackend::Fallback(m) => m.unmount(target),
         }
     }
     fn is_mounted(&self, target: &Path) -> Result<bool, Error> {
         match self {
             MounterBackend::System(m) => m.is_mounted(target),
             MounterBackend::Extract(m) => m.is_mounted(target),
+            MounterBackend::Fallback(m) => m.is_mounted(target),
+        }
+    }
+    fn fallbacks(&self) -> Vec<PathBuf> {
+        match self {
+            MounterBackend::Fallback(m) => m.fallbacks(),
+            MounterBackend::System(_) | MounterBackend::Extract(_) => Vec::new(),
         }
     }
 }

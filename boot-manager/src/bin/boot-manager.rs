@@ -231,7 +231,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     let mounter = if offline {
         MounterBackend::Extract(ExtractMounter::default())
     } else {
-        MounterBackend::System(SystemMounter::default())
+        MounterBackend::live(cfg.initrd.tier)
     };
     let cache = VarKernelCache::new(state.clone(), mounter);
     // EfiVarEntryDefault is constructed but never reached offline: the manager
@@ -253,7 +253,14 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
 
     let mut mgr =
         Manager::new(source, cache, esp, initrd, journal, RetentionConfig { extra: cfg.extra });
-    mgr.update().map_err(|e| e.to_string())
+    let report = mgr.update().map_err(|e| e.to_string())?;
+    for kver in mgr.cache().extracted_kvers() {
+        eprintln!(
+            "update: {kver}: the running kernel cannot mount this image; read vmlinuz out of it \
+             instead, and its modules come up when it boots"
+        );
+    }
+    Ok(report)
 }
 
 /// Build the configured initrd tier. Production always wires
