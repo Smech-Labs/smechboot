@@ -296,6 +296,18 @@ streaming copy and N bounds real disk use. Either way the same X cap applies.
   running kernel is known -- so `loader.conf` keeps `default @saved` and
   systemd-boot falls through to its own ordering. With a single seeded entry
   that is unambiguous.
+- ~~A kept image the running kernel cannot mount~~ **settled 2026-09-12.** The
+  residency promise assumes the running kernel can read every kept image, and
+  a compressor change breaks that: a zstd kernel image arriving on a host whose
+  running kernel lacks `EROFS_FS_ZIP_ZSTD` refuses to loop-mount, the pass
+  aborts, and the new kernel never reaches the menu -- stranding the host on
+  the one kernel that can never read it. A live `update` therefore runs
+  `FallbackMounter`: a refused mount reads `vmlinuz` out with `fsck.erofs`, the
+  same extraction the compose-time pass uses, and stacks no overlay. The entry
+  is bootable and `mount-modules` mounts the image once that kernel runs.
+  `is_mounted` stays the primary's answer, so each later pass retries the real
+  mount. The fallback is not taken with an initrd tier that reads modules,
+  which would build an initrd from the empty tree; that case fails as before.
 
 ## 10. Relationship to the host distribution
 
