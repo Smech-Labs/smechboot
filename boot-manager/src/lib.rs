@@ -55,6 +55,9 @@ pub enum Error {
     RunningKernelUnknown,
     Store(String),
     Esp(String),
+    /// The firmware's EFI variables are out of reach, so the saved default
+    /// cannot be written. Distinct from `Esp` so an `update` can carry on.
+    EfiVarsUnavailable(String),
     Initrd(String),
     Journal(String),
 }
@@ -65,6 +68,7 @@ impl std::fmt::Display for Error {
             Error::RunningKernelUnknown => write!(f, "running kernel unknown; refusing GC"),
             Error::Store(m) => write!(f, "store: {m}"),
             Error::Esp(m) => write!(f, "esp: {m}"),
+            Error::EfiVarsUnavailable(m) => write!(f, "esp: EFI variables unavailable: {m}"),
             Error::Initrd(m) => write!(f, "initrd: {m}"),
             Error::Journal(m) => write!(f, "boot journal: {m}"),
         }

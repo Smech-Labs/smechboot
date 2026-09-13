@@ -313,6 +313,30 @@ impl Default for EfiVarEntryDefault {
     }
 }
 
+const EFIVARFS_MAGIC: u32 = 0xde5e_81e4;
+
+impl EfiVarEntryDefault {
+    /// Read variables from `path` instead of `/sys/firmware/efi/efivars`.
+    pub fn with_efivars(mut self, path: impl Into<PathBuf>) -> Self {
+        self.efivars = path.into();
+        self
+    }
+
+    /// Why a saved default cannot be written, or None when it can. These are
+    /// the two cases `bootctl set-default` refuses as "Not booted with a
+    /// supported boot loader": efivarfs is not mounted, or the boot did not go
+    /// through systemd-boot, which is what publishes `LoaderInfo`.
+    fn unavailable(&self) -> Option<String> {
+        match rustix::fs::statfs(&self.efivars) {
+            Ok(st) if st.f_type as u32 == EFIVARFS_MAGIC => {}
+            Ok(_) => return Some(format!("{} is not an efivarfs mount", self.efivars.display())),
+            Err(e) => return Some(format!("statfs {}: {e}", self.efivars.display())),
+        }
+        let info = self.efivars.join(format!("LoaderInfo-{LOADER_GUID}"));
+        (!info.exists()).then(|| format!("no {}: this boot did not go through systemd-boot", info.display()))
+    }
+}
+
 impl EntryDefault for EfiVarEntryDefault {
     fn get(&self) -> Result<Option<String>, Error> {
         let path = self.efivars.join(format!("LoaderEntryDefault-{LOADER_GUID}"));
@@ -336,6 +360,9 @@ impl EntryDefault for EfiVarEntryDefault {
     }
 
     fn set(&mut self, entry_id: &str) -> Result<(), Error> {
+        if let Some(why) = self.unavailable() {
+            return Err(Error::EfiVarsUnavailable(why));
+        }
         vlog!("exec bootctl set-default {entry_id}");
         let status = Command::new("bootctl")
             .arg("set-default")

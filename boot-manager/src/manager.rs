@@ -15,6 +15,10 @@ pub struct UpdateReport {
     pub kept: Vec<String>,
     pub reaped: Vec<String>,
     pub default: Option<String>,
+    /// The tip that would have been seeded as the saved default, and why the
+    /// firmware's variables were out of reach. The menu is still complete; the
+    /// loader picks by its own ordering.
+    pub default_unsaved: Option<(String, String)>,
     /// True when the running kernel was unknown, so reaping was skipped.
     pub gc_skipped: bool,
 }
@@ -144,8 +148,14 @@ where
                         saved.as_deref().unwrap_or("--"),
                         k.kver
                     );
-                    self.esp.set_default(k)?;
-                    report.default = Some(k.kver.clone());
+                    match self.esp.set_default(k) {
+                        Ok(()) => report.default = Some(k.kver.clone()),
+                        Err(Error::EfiVarsUnavailable(why)) => {
+                            vlog!("default: not saved, {why}");
+                            report.default_unsaved = Some((k.kver.clone(), why));
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
                 DefaultChoice::Leave => {
                     vlog!("default: no kept {t} tip to seed from; leaving it alone");

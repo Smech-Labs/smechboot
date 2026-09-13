@@ -86,6 +86,9 @@ struct FakeEsp {
     /// kver -> initrd key that was placed for it.
     placed: Rc<RefCell<BTreeMap<String, String>>>,
     default: Rc<RefCell<Option<String>>>,
+    /// Make `set_default` fail: "efivars" as unreachable EFI variables, anything
+    /// else as an ordinary ESP error.
+    refuse_default: Option<&'static str>,
 }
 
 impl EspWriter for FakeEsp {
@@ -108,6 +111,11 @@ impl EspWriter for FakeEsp {
         Ok(self.default.borrow().clone())
     }
     fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error> {
+        match self.refuse_default {
+            Some("efivars") => return Err(Error::EfiVarsUnavailable("efivarfs is not mounted".into())),
+            Some(other) => return Err(Error::Esp(format!("bootctl set-default failed ({other})"))),
+            None => {}
+        }
         *self.default.borrow_mut() = Some(kernel.kver.clone());
         Ok(())
     }
@@ -360,4 +368,52 @@ fn unknown_running_kernel_skips_reaping_but_still_ensures_keepset() {
     assert!(report.reaped.is_empty());
     // Tip is still ensured even though GC was refused.
     assert!(esp.placed.borrow().contains_key("6.18.2-stable"));
+}
+
+/// A host whose firmware variables are out of reach (efivarfs not mounted, or
+/// not booted through systemd-boot) still has a complete menu; only the saved
+/// default is lost, so the pass must finish and still reap.
+#[test]
+fn unreachable_efi_variables_leave_the_default_unsaved_but_finish_the_pass() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string()].into(),
+    };
+    let esp = FakeEsp { refuse_default: Some("efivars"), ..FakeEsp::default() };
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.default, None);
+    let (kver, why) = report.default_unsaved.expect("the unsaved tip is reported");
+    assert_eq!(kver, "6.18.2-stable");
+    assert!(why.contains("not mounted"), "{why}");
+    assert_eq!(report.reaped.len(), 2, "the reap still runs: {:?}", report.reaped);
+    assert_eq!(*esp.default.borrow(), None);
+}
+
+#[test]
+fn any_other_failure_to_save_the_default_still_fails_the_pass() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string()].into(),
+    };
+    let esp = FakeEsp { refuse_default: Some("exit status: 1"), ..FakeEsp::default() };
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp,
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+
+    let err = mgr.update().unwrap_err();
+    assert!(matches!(err, Error::Esp(_)), "{err}");
 }

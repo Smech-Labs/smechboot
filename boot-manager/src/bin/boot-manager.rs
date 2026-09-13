@@ -320,6 +320,9 @@ fn print_report(report: &UpdateReport) {
     if let Some(d) = &report.default {
         println!("default: {d}");
     }
+    if let Some((kver, why)) = &report.default_unsaved {
+        println!("default: {kver} not saved ({why}); the loader orders the entries itself");
+    }
 }
 
 fn read_trim(path: &str) -> Option<String> {
