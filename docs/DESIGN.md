@@ -127,6 +127,14 @@ there. Two consequences follow:
   immutable; out-of-tree/DKMS modules build into the writable upper and `depmod`
   copies up. Late and hotplug loads work, custom modules work, and both survive
   `/usr` being reaped. No decompress-to-disk and no second copy of the base set.
+- **Where the cache is itself on overlayfs, the upper goes on a tmpfs.** A live
+  system's `/` -- and so `/var` -- is an overlay, and overlayfs refuses an
+  upperdir on another overlay (`filesystem on .../upper not supported as
+  upperdir`), which left such a system with an empty `/lib/modules/<kver>`.
+  So `materialize` checks the filesystem under `<kver>/`, and on overlayfs
+  mounts a tmpfs at `<kver>/volatile/` and takes `upper/` and `work/` from it.
+  Locally built modules then last until reboot, which is what everything else
+  on a live medium's overlay does; an installed system keeps its on-disk upper.
 
 ## 5. Stores and ownership
 
