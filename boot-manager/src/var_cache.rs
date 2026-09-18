@@ -11,6 +11,8 @@
 //! <state>/kernels/<kver>/image/        erofs mount (RO): vmlinuz, config, lib/modules/<kver>/
 //! <state>/kernels/<kver>/upper/        overlay upper -- where DKMS/custom modules land
 //! <state>/kernels/<kver>/work/         overlay workdir
+//! <state>/kernels/<kver>/volatile/     tmpfs holding upper/ and work/ instead, where
+//!                                      <kver>/ is itself on overlayfs (a live root)
 //! <state>/kernels/<kver>/modules/      overlay mount -> bind onto /lib/modules/<kver>
 //! ```
 //!
@@ -54,6 +56,16 @@ pub trait Mounter {
     fn unmount(&mut self, target: &Path) -> Result<(), Error>;
     /// Whether something is currently mounted at `target` -- the idempotency check.
     fn is_mounted(&self, target: &Path) -> Result<bool, Error>;
+    /// Whether `dir` can hold an overlay's upper and work dirs. overlayfs
+    /// refuses both on another overlay, which is what a live root is.
+    fn upper_supported(&self, _dir: &Path) -> Result<bool, Error> {
+        Ok(true)
+    }
+    /// Mount an empty tmpfs at `target`, for an upper [`Self::upper_supported`]
+    /// refused a place on disk.
+    fn mount_tmpfs(&mut self, target: &Path) -> Result<(), Error> {
+        Err(Error::Store(format!("this backend cannot mount a tmpfs at {}", target.display())))
+    }
     /// Image mount points this backend read `vmlinuz` out of because the real
     /// mount failed. Empty for every backend but [`FallbackMounter`].
     fn fallbacks(&self) -> Vec<PathBuf> {
@@ -109,6 +121,9 @@ impl<M: Mounter> VarKernelCache<M> {
     fn work(&self, kver: &str) -> PathBuf {
         self.kdir(kver).join("work")
     }
+    fn volatile(&self, kver: &str) -> PathBuf {
+        self.kdir(kver).join("volatile")
+    }
     fn modules_mnt(&self, kver: &str) -> PathBuf {
         self.kdir(kver).join("modules")
     }
@@ -123,6 +138,25 @@ impl<M: Mounter> VarKernelCache<M> {
             self.mounter.unmount(target)?;
         }
         Ok(())
+    }
+
+    /// The overlay's upper and work dirs, created: on disk beside the image,
+    /// or on a tmpfs at `volatile/` where the cache dir is itself an overlay.
+    fn writable_dirs(&mut self, kver: &str) -> Result<(PathBuf, PathBuf), Error> {
+        let (upper, work) = if self.mounter.upper_supported(&self.kdir(kver))? {
+            (self.upper(kver), self.work(kver))
+        } else {
+            let volatile = self.volatile(kver);
+            mkdir_p(&volatile)?;
+            if !self.mounter.is_mounted(&volatile)? {
+                vlog!("materialize {kver}: cache is on overlayfs, upper on tmpfs {}", volatile.display());
+                self.mounter.mount_tmpfs(&volatile)?;
+            }
+            (volatile.join("upper"), volatile.join("work"))
+        };
+        mkdir_p(&upper)?;
+        mkdir_p(&work)?;
+        Ok((upper, work))
     }
 }
 
@@ -168,12 +202,9 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         if !image.exists() {
             return Err(Error::Store(format!("{kver} is not imported; cannot materialize")));
         }
-        // Mountpoints and the overlay's writable dirs must exist before mounting.
         let image_mnt = self.image_mnt(kver);
-        let upper = self.upper(kver);
-        let work = self.work(kver);
         let modules_mnt = self.modules_mnt(kver);
-        for d in [&image_mnt, &upper, &work, &modules_mnt] {
+        for d in [&image_mnt, &modules_mnt] {
             mkdir_p(d)?;
         }
 
@@ -184,6 +215,7 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
             vlog!("materialize {kver}: image already at {}", image_mnt.display());
         }
         if !self.mounter.is_mounted(&modules_mnt)? {
+            let (upper, work) = self.writable_dirs(kver)?;
             vlog!("materialize {kver}: overlay -> {}", modules_mnt.display());
             self.mounter.mount_overlay(&self.lower_modules(kver), &upper, &work, &modules_mnt)?;
         } else {
@@ -197,6 +229,7 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         // Tear down top-down: the overlay's lower lives inside the image mount,
         // so the overlay must go before the image.
         self.unmount_if_mounted(&self.modules_mnt(kver))?;
+        self.unmount_if_mounted(&self.volatile(kver))?;
         self.unmount_if_mounted(&self.image_mnt(kver))?;
         let kdir = self.kdir(kver);
         vlog!("rm -r {}", kdir.display());
@@ -273,7 +306,19 @@ impl Mounter for SystemMounter {
             None => self.mountinfo_says_mounted(target),
         }
     }
+
+    fn upper_supported(&self, dir: &Path) -> Result<bool, Error> {
+        let st = rustix::fs::statfs(dir).map_err(|e| Error::Store(format!("statfs {}: {e}", dir.display())))?;
+        Ok(st.f_type as u64 != OVERLAYFS_SUPER_MAGIC)
+    }
+
+    fn mount_tmpfs(&mut self, target: &Path) -> Result<(), Error> {
+        run(Command::new("mount").arg("-t").arg("tmpfs").arg("-o").arg("mode=0755").arg("tmpfs").arg(target))
+    }
 }
+
+/// `f_type` of an overlayfs mount, from `linux/magic.h`.
+const OVERLAYFS_SUPER_MAGIC: u64 = 0x794c_7630;
 
 /// Ask the kernel directly whether `target` is the root of a mount.
 ///
@@ -513,6 +558,14 @@ impl<P: Mounter> Mounter for FallbackMounter<P> {
         self.primary.is_mounted(target)
     }
 
+    fn upper_supported(&self, dir: &Path) -> Result<bool, Error> {
+        self.primary.upper_supported(dir)
+    }
+
+    fn mount_tmpfs(&mut self, target: &Path) -> Result<(), Error> {
+        self.primary.mount_tmpfs(target)
+    }
+
     fn fallbacks(&self) -> Vec<PathBuf> {
         self.extracted.iter().cloned().collect()
     }
@@ -579,6 +632,20 @@ impl Mounter for MounterBackend {
             MounterBackend::Fallback(m) => m.is_mounted(target),
         }
     }
+    fn upper_supported(&self, dir: &Path) -> Result<bool, Error> {
+        match self {
+            MounterBackend::System(m) => m.upper_supported(dir),
+            MounterBackend::Extract(m) => m.upper_supported(dir),
+            MounterBackend::Fallback(m) => m.upper_supported(dir),
+        }
+    }
+    fn mount_tmpfs(&mut self, target: &Path) -> Result<(), Error> {
+        match self {
+            MounterBackend::System(m) => m.mount_tmpfs(target),
+            MounterBackend::Extract(m) => m.mount_tmpfs(target),
+            MounterBackend::Fallback(m) => m.mount_tmpfs(target),
+        }
+    }
     fn fallbacks(&self) -> Vec<PathBuf> {
         match self {
             MounterBackend::Fallback(m) => m.fallbacks(),
@@ -595,6 +662,9 @@ impl Mounter for MounterBackend {
 #[derive(Debug, Default)]
 pub struct MemoryMounter {
     mounted: BTreeSet<PathBuf>,
+    /// Report every directory as unable to hold an overlay upper, the way a
+    /// live system's overlay root does.
+    pub on_overlay: bool,
     /// An ordered log of operations, for test assertions.
     pub ops: Vec<String>,
 }
@@ -641,6 +711,17 @@ impl Mounter for MemoryMounter {
 
     fn is_mounted(&self, target: &Path) -> Result<bool, Error> {
         Ok(self.mounted.contains(target))
+    }
+
+    fn upper_supported(&self, _dir: &Path) -> Result<bool, Error> {
+        Ok(!self.on_overlay)
+    }
+
+    fn mount_tmpfs(&mut self, target: &Path) -> Result<(), Error> {
+        mkdir_p(target)?;
+        self.ops.push(format!("tmpfs -> {}", target.display()));
+        self.mounted.insert(target.to_path_buf());
+        Ok(())
     }
 }
 

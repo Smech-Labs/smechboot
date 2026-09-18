@@ -153,3 +153,62 @@ fn path_traversal_kvers_are_rejected() {
     assert!(cache.vmlinuz("a/b").is_err());
     assert!(cache.modules_dir("").is_err());
 }
+
+fn overlay_setup() -> (TempDir, TempDir, VarKernelCache<MemoryMounter>) {
+    let state = TempDir::new().unwrap();
+    let usr = TempDir::new().unwrap();
+    let mut mounter = MemoryMounter::default();
+    mounter.on_overlay = true;
+    let cache = VarKernelCache::new(state.path(), mounter);
+    (state, usr, cache)
+}
+
+#[test]
+fn a_cache_on_overlayfs_takes_its_upper_from_a_tmpfs() {
+    let (state, usr, mut cache) = overlay_setup();
+    let k = Kernel::new("7.2.6-stable", "stable", 1);
+    cache.import(&k, &artifacts(usr.path(), "7.2.6-stable", false)).unwrap();
+
+    cache.materialize("7.2.6-stable").unwrap();
+    let ops = &cache.mounter().ops;
+    assert_eq!(ops.len(), 3, "{ops:?}");
+    assert!(ops[1].starts_with("tmpfs ") && ops[1].ends_with("/7.2.6-stable/volatile"), "{ops:?}");
+    let kdir = state.path().join("kernels/7.2.6-stable");
+    assert!(ops[2].contains(&format!("upper={}", kdir.join("volatile/upper").display())), "{ops:?}");
+    assert!(ops[2].contains(&format!("work={}", kdir.join("volatile/work").display())), "{ops:?}");
+    assert!(!kdir.join("upper").exists(), "no upper on the overlay itself");
+
+    cache.materialize("7.2.6-stable").unwrap();
+    assert_eq!(cache.mounter().ops.len(), 3, "the tmpfs is not mounted twice");
+}
+
+#[test]
+fn evict_takes_the_tmpfs_down_between_the_overlay_and_the_image() {
+    let (_state, usr, mut cache) = overlay_setup();
+    let k = Kernel::new("7.2.6-stable", "stable", 1);
+    cache.import(&k, &artifacts(usr.path(), "7.2.6-stable", false)).unwrap();
+    cache.materialize("7.2.6-stable").unwrap();
+
+    cache.evict("7.2.6-stable").unwrap();
+    let umounts: Vec<&String> = cache.mounter().ops.iter().filter(|o| o.starts_with("umount")).collect();
+    assert_eq!(umounts.len(), 3, "{umounts:?}");
+    assert!(umounts[0].ends_with("/modules"));
+    assert!(umounts[1].ends_with("/volatile"));
+    assert!(umounts[2].ends_with("/image"));
+}
+
+#[test]
+fn a_cache_on_disk_keeps_its_upper_on_disk() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("7.2.6-stable", "stable", 1);
+    cache.import(&k, &artifacts(usr.path(), "7.2.6-stable", false)).unwrap();
+    cache.materialize("7.2.6-stable").unwrap();
+    assert!(!cache.mounter().ops.iter().any(|o| o.starts_with("tmpfs")));
+    assert!(state.path().join("kernels/7.2.6-stable/upper").is_dir());
+}
+
+#[test]
+fn procfs_is_not_an_overlay() {
+    use boot_manager::Mounter;
+    assert!(boot_manager::SystemMounter::default().upper_supported(Path::new("/proc")).unwrap());
+}
