@@ -21,10 +21,7 @@ DOCDIR  ?= $(PREFIX)/share/doc/$(NAME)
 CARGO   ?= cargo
 INSTALL ?= install
 # Only needed to *regenerate* man pages, never to build or install them.
-MD2MAN       ?= pandoc
-# -smart: this tree is ASCII, so `--` must stay two hyphens and an apostrophe
-# must stay an apostrophe, not become an en dash and a right single quote.
-MD2MAN_FLAGS ?= -s -t man -f markdown-smart
+MD2MAN  ?= mandown
 DISTDIR ?= dist
 TARBALL := $(DISTDIR)/$(NAME)-$(VERSION).tar.zst
 
@@ -96,15 +93,24 @@ install-aux:
 
 # --- man pages --------------------------------------------------------------
 #
-# Authored in markdown, and the rendered roff is committed alongside it. So
-# building, testing and packaging need no markdown converter at all -- only
-# whoever edits a page does, and only then.
+# Authored in markdown and rendered with mandown, and the rendered roff is
+# committed alongside it. So building, testing and packaging need no markdown
+# converter -- only whoever edits a page does. The distribution package runs
+# `make man` itself, so what it ships is always rendered from the markdown.
 #
-#   pandoc      correct, but 200MB of Haskell for two files
-#   go-md2man   correct, 3MB of Go            make man MD2MAN=go-md2man
+# mandown takes the title and section as arguments and reads no YAML or `%`
+# header, so the header is stripped and both come from the file name. The
+# distribution's mandown carries rendering fixes; a stock crates.io build
+# renders code spans differently and `man-check` will say so.
 #
 # `cargo test` checks that the markdown agrees with the parser and the CLI;
 # `man-check` checks that the committed roff agrees with the markdown.
+
+md2man = awk 'NR == 1 && /^---$$/ { fm = 1; next } \
+	fm { if (/^---$$/) fm = 0; next } \
+	!body && /^% / { next } \
+	{ body = 1; print }' $(1).md \
+	| $(MD2MAN) - "$$(basename $(1) | sed 's/\.[0-9]$$//' | tr a-z A-Z)" "$$(echo $(1) | sed 's/.*\.//')"
 
 man:
 	@command -v $(MD2MAN) >/dev/null 2>&1 || { \
@@ -113,11 +119,7 @@ man:
 		exit 1; }
 	@for p in $(MANPAGES); do \
 		echo "$(MD2MAN) $$p.md -> $$p"; \
-		if [ "$(MD2MAN)" = "go-md2man" ]; then \
-			$(MD2MAN) -in $$p.md -out $$p || exit 1; \
-		else \
-			$(MD2MAN) $(MD2MAN_FLAGS) $$p.md -o $$p || exit 1; \
-		fi; \
+		$(call md2man,$$p) > "$$p.tmp" && mv "$$p.tmp" "$$p" || { rm -f "$$p.tmp"; exit 1; }; \
 	done
 
 # Fail if the committed roff no longer matches the markdown it came from --
@@ -127,7 +129,7 @@ man-check:
 	@tmp=$$(mktemp -d) || exit 1; \
 	trap 'rm -rf "$$tmp"' EXIT; \
 	for p in $(MANPAGES); do \
-		$(MD2MAN) $(MD2MAN_FLAGS) $$p.md -o "$$tmp/$$(basename $$p)" || exit 1; \
+		$(call md2man,$$p) > "$$tmp/$$(basename $$p)" || exit 1; \
 		diff -u "$$p" "$$tmp/$$(basename $$p)" || { \
 			echo "$$p is stale; run: make man" >&2; exit 1; }; \
 	done; \
