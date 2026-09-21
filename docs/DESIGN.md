@@ -181,11 +181,21 @@ has proven itself.
 
 ### 6.3 Default selection
 
-systemd-boot is the UEFI bootloader. Each kept kernel is a BLS Type 1 entry
-carrying a `sort-key` (so menu order is policy-controlled, not filename order),
+systemd-boot is the UEFI bootloader. Each kept kernel is a BLS Type 1 entry,
 and `loader.conf` uses `default @saved`, so a user's interactive menu pick
 persists in firmware (`LoaderEntryDefault`). boot-manager owns `loader.conf` as
 part of the ESP keep-set mirror.
+
+Menu order comes from two fields, not one. The entry's `sort-key` is the kernel
+*type*, which groups the flavors and is what keeps them out of the filename
+order systemd-boot falls back to when no sort key is set. Within a type every
+entry carries the same key, so the order there is systemd-boot's own descending
+`version` compare -- and `version` is the kver. That is newest-first, and it
+agrees with the `release` ordering policy uses for boot history (section 6)
+because both are functions of the same version and package release. The two can
+only diverge if `release` stops being derived from the version, and then the
+menu would show one order while the reap followed another; see the kernel
+package contract, section 3.
 
 Two writers share that one variable: the user's `d` at the menu, and
 boot-manager's own seed. The value alone cannot say which wrote it, so the
