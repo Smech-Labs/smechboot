@@ -36,7 +36,13 @@ pub trait EspWriter {
 
     /// Set the saved default boot entry. Under `default @saved` this seeds the
     /// value systemd-boot remembers; a later interactive pick overwrites it.
-    /// The manager calls this only to seed an unset default or repair a
-    /// dangling one -- never to clobber a still-valid user choice.
+    /// The manager calls this to seed an unset default, repair a dangling one,
+    /// or move its own earlier seed onto a newer tip -- never to clobber a pick
+    /// a user made.
     fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error>;
+
+    /// Whether this loader counts boot attempts and demotes a default that
+    /// fails to come up. False means a bad default has no automatic fallback,
+    /// so the manager will not advance one onto a kernel that has yet to boot.
+    fn counts_boots(&self) -> bool;
 }

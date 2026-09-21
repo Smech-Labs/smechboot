@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use boot_manager::kernel::Kernel;
 use boot_manager::policy::{
     choose_default, compute_keep_set, DefaultChoice, KeepDecision, KeepReason, RetentionConfig,
+    SavedDefault, SeedReason,
 };
 
 fn tips(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -99,16 +100,71 @@ fn stable_pair() -> Vec<Kernel> {
     ]
 }
 
+
+/// A saved default under a loader that counts boot attempts -- systemd-boot as
+/// boot-manager configures it, and so the default for most of these.
+fn saved<'a>(current: Option<&'a str>, seeded: Option<&'a str>) -> SavedDefault<'a> {
+    SavedDefault { current, seeded, counted: true }
+}
+
+fn seeded_kver(choice: DefaultChoice<'_>, want: SeedReason) -> String {
+    match choice {
+        DefaultChoice::Seed(k, why) => {
+            assert_eq!(why, want, "seeded for the wrong reason");
+            k.kver.clone()
+        }
+        other => panic!("expected a seed, got {other:?}"),
+    }
+}
+
+/// A pick whose kver is not the one we recorded came from a human at the menu.
+/// It stands even though the tip has moved past it -- that is the whole point
+/// of `default @saved`.
 #[test]
-fn a_saved_pick_that_is_still_kept_is_honored() {
+fn a_deliberate_user_pick_is_never_moved() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    // The user picked the older kernel interactively; it is still in the
-    // keep-set, so nothing may overwrite that choice.
     assert_eq!(
-        choose_default(&d, Some("stable"), Some("6.18.1-stable")),
+        choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), Some("6.18.2-stable"))),
         DefaultChoice::Keep("6.18.1-stable")
+    );
+}
+
+/// Our own seed, with the tip now past it: advance. Without this the saved
+/// default freezes on whichever kernel it was first seeded with, and a machine
+/// silently reverts to an old kernel after every upgrade.
+#[test]
+fn our_own_seed_follows_the_tip() {
+    let kernels = stable_pair();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.2-stable"), &t);
+    let choice = choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), Some("6.18.1-stable")));
+    assert_eq!(seeded_kver(choice, SeedReason::TipMoved), "6.18.2-stable");
+}
+
+/// No record yet: read as ours (it predates the record, and boot-manager was
+/// the only writer). This is what unfreezes installs that upgraded into the
+/// record-keeping version.
+#[test]
+fn an_unrecorded_seed_is_adopted_and_follows_the_tip() {
+    let kernels = stable_pair();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.2-stable"), &t);
+    let choice = choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), None));
+    assert_eq!(seeded_kver(choice, SeedReason::TipMoved), "6.18.2-stable");
+}
+
+/// Already on the tip: nothing to do. Guards against a pointless firmware write
+/// every single pass.
+#[test]
+fn a_seed_already_on_the_tip_is_left_alone() {
+    let kernels = stable_pair();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.2-stable"), &t);
+    assert_eq!(
+        choose_default(&d, Some("stable"), saved(Some("6.18.2-stable"), Some("6.18.2-stable"))),
+        DefaultChoice::Keep("6.18.2-stable")
     );
 }
 
@@ -117,22 +173,20 @@ fn an_unset_default_is_seeded_with_the_running_types_tip() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    match choose_default(&d, Some("stable"), None) {
-        DefaultChoice::Seed(k) => assert_eq!(k.kver, "6.18.2-stable"),
-        other => panic!("expected a seed, got {other:?}"),
-    }
+    let choice = choose_default(&d, Some("stable"), saved(None, None));
+    assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-stable");
 }
 
+/// A dangling pick is repaired whoever wrote it -- a user's included, since the
+/// entry it names is gone and honoring it would leave the default pointing at
+/// nothing.
 #[test]
 fn a_dangling_saved_pick_is_repaired_to_the_tip() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    // 6.17.0 was reaped out from under the saved default.
-    match choose_default(&d, Some("stable"), Some("6.17.0-stable")) {
-        DefaultChoice::Seed(k) => assert_eq!(k.kver, "6.18.2-stable"),
-        other => panic!("expected a repair, got {other:?}"),
-    }
+    let choice = choose_default(&d, Some("stable"), saved(Some("6.17.0-stable"), Some("6.18.1-stable")));
+    assert_eq!(seeded_kver(choice, SeedReason::Reaped), "6.18.2-stable");
 }
 
 #[test]
@@ -143,10 +197,42 @@ fn the_seed_follows_the_running_type_not_the_other_flavors_tip() {
     ];
     let t = tips(&[("stable", "6.18.2-stable"), ("mainline-debug", "6.18.2-debug")]);
     let d = decide(&kernels, Some("6.18.2-debug"), &t);
-    match choose_default(&d, Some("mainline-debug"), None) {
-        DefaultChoice::Seed(k) => assert_eq!(k.kver, "6.18.2-debug"),
-        other => panic!("expected the debug tip, got {other:?}"),
-    }
+    let choice = choose_default(&d, Some("mainline-debug"), saved(None, None));
+    assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-debug");
+}
+
+/// Without boot counting nothing demotes a default that fails to come up, so an
+/// unproven tip is not worth the risk -- the GRUB case (`tries = 0`).
+#[test]
+fn an_uncounted_loader_does_not_advance_onto_an_unbooted_tip() {
+    let kernels = vec![
+        Kernel::new("6.18.2-stable", "stable", 2), // the new tip, never booted
+        Kernel::new("6.18.1-stable", "stable", 1).booted(true),
+    ];
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    let state = SavedDefault {
+        current: Some("6.18.1-stable"),
+        seeded: Some("6.18.1-stable"),
+        counted: false,
+    };
+    assert_eq!(choose_default(&d, Some("stable"), state), DefaultChoice::Keep("6.18.1-stable"));
+}
+
+/// ...but once that tip has booted under its own steam, it has proven itself
+/// and the default follows -- so an uncounted loader still advances, just later.
+#[test]
+fn an_uncounted_loader_advances_once_the_tip_has_booted() {
+    let kernels = stable_pair(); // both booted
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    let state = SavedDefault {
+        current: Some("6.18.1-stable"),
+        seeded: Some("6.18.1-stable"),
+        counted: false,
+    };
+    let choice = choose_default(&d, Some("stable"), state);
+    assert_eq!(seeded_kver(choice, SeedReason::TipMoved), "6.18.2-stable");
 }
 
 /// A compose-time pass has no running kernel, and the build host's saved
@@ -157,9 +243,9 @@ fn an_unknown_running_kernel_leaves_the_default_alone() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, None, &t);
-    assert_eq!(choose_default(&d, None, None), DefaultChoice::Leave);
+    assert_eq!(choose_default(&d, None, saved(None, None)), DefaultChoice::Leave);
     // Even a still-kept saved pick is not reported when nothing is running.
-    assert_eq!(choose_default(&d, None, Some("6.18.2-stable")), DefaultChoice::Leave);
+    assert_eq!(choose_default(&d, None, saved(Some("6.18.2-stable"), None)), DefaultChoice::Leave);
 }
 
 /// No tip for the running type (the vendor symlink is gone) and the saved pick
@@ -169,5 +255,8 @@ fn an_unknown_running_kernel_leaves_the_default_alone() {
 fn no_kept_tip_for_the_running_type_leaves_the_default_alone() {
     let kernels = stable_pair();
     let d = decide(&kernels, Some("6.18.2-stable"), &tips(&[]));
-    assert_eq!(choose_default(&d, Some("stable"), Some("6.17.0-stable")), DefaultChoice::Leave);
+    assert_eq!(
+        choose_default(&d, Some("stable"), saved(Some("6.17.0-stable"), None)),
+        DefaultChoice::Leave
+    );
 }

@@ -45,7 +45,7 @@ pub use var_cache::{
 pub use var_journal::{RunningSource, VarJournal};
 pub use policy::{
     choose_default, compute_keep_set, DefaultChoice, Keep, KeepDecision, KeepReason,
-    RetentionConfig,
+    RetentionConfig, SavedDefault, SeedReason,
 };
 pub use runtime::{mount_running_modules, running_kver, MountReport, MODULES_ROOT, OSRELEASE};
 

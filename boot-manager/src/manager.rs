@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::esp::EspWriter;
 use crate::initrd::InitrdProvider;
 use crate::journal::BootJournal;
-use crate::policy::{choose_default, compute_keep_set, DefaultChoice, KeepReason, RetentionConfig};
+use crate::policy::{
+    choose_default, compute_keep_set, DefaultChoice, KeepReason, RetentionConfig, SavedDefault,
+};
 use crate::store::{KernelCache, KernelSource};
 use crate::vlog;
 use crate::Error;
@@ -136,20 +138,30 @@ where
             .map(|kp| kp.kernel.ktype.clone());
         if let Some(t) = running_ktype {
             let saved = self.esp.default_entry()?;
-            match choose_default(&decision, Some(&t), saved.as_deref()) {
+            let seeded = self.journal.seeded_default()?;
+            let state = SavedDefault {
+                current: saved.as_deref(),
+                seeded: seeded.as_deref(),
+                counted: self.esp.counts_boots(),
+            };
+            match choose_default(&decision, Some(&t), state) {
                 DefaultChoice::Keep(d) => {
                     vlog!("default: keeping the saved pick {d}");
                     report.default = Some(d.to_string());
                 }
-                DefaultChoice::Seed(k) => {
+                DefaultChoice::Seed(k, reason) => {
                     vlog!(
-                        "default: {} was {}; seeding the {t} tip {}",
-                        if saved.is_some() { "saved pick reaped" } else { "unset" },
-                        saved.as_deref().unwrap_or("--"),
+                        "default: {reason}{}; seeding the {t} tip {}",
+                        saved.as_deref().map(|d| format!(" (was {d})")).unwrap_or_default(),
                         k.kver
                     );
                     match self.esp.set_default(k) {
-                        Ok(()) => report.default = Some(k.kver.clone()),
+                        Ok(()) => {
+                            // Only a write that landed is ours to move next
+                            // time; a failed one leaves the old record standing.
+                            self.journal.record_seeded_default(&k.kver)?;
+                            report.default = Some(k.kver.clone());
+                        }
                         Err(Error::EfiVarsUnavailable(why)) => {
                             vlog!("default: not saved, {why}");
                             report.default_unsaved = Some((k.kver.clone(), why));

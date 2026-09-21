@@ -71,3 +71,29 @@ fn path_traversal_kvers_are_rejected() {
         assert!(j.is_booted_ok(bad).is_err(), "{bad:?} should be rejected");
     }
 }
+
+#[test]
+fn seeded_default_round_trips_and_survives_a_fresh_instance() {
+    let dir = tempdir().unwrap();
+    {
+        let mut j = VarJournal::new(dir.path());
+        // Never seeded: the manager must read this as "no record", not as a
+        // kver, so a first pass can adopt whatever the firmware holds.
+        assert_eq!(j.seeded_default().unwrap(), None);
+        j.record_seeded_default("6.18.1-stable").unwrap();
+        // Re-seeding replaces rather than accumulates.
+        j.record_seeded_default("6.18.2-stable").unwrap();
+    }
+    let j = VarJournal::new(dir.path());
+    assert_eq!(j.seeded_default().unwrap().as_deref(), Some("6.18.2-stable"));
+}
+
+#[test]
+fn path_traversal_kvers_are_rejected_by_the_seed_record() {
+    let dir = tempdir().unwrap();
+    let mut j = VarJournal::new(dir.path());
+
+    for bad in ["", ".", "..", "../escape", "a/b"] {
+        assert!(j.record_seeded_default(bad).is_err(), "{bad:?} should be rejected");
+    }
+}

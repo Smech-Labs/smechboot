@@ -184,11 +184,30 @@ has proven itself.
 systemd-boot is the UEFI bootloader. Each kept kernel is a BLS Type 1 entry
 carrying a `sort-key` (so menu order is policy-controlled, not filename order),
 and `loader.conf` uses `default @saved`, so a user's interactive menu pick
-persists in firmware (`LoaderEntryDefault`). The manager therefore does *not*
-force the default each pass: it only seeds the saved default with the running
-type's tip when it is unset, or repairs it when the saved entry has been reaped.
-A still-valid user choice is never overwritten. boot-manager owns `loader.conf`
-as part of the ESP keep-set mirror.
+persists in firmware (`LoaderEntryDefault`). boot-manager owns `loader.conf` as
+part of the ESP keep-set mirror.
+
+Two writers share that one variable: the user's `d` at the menu, and
+boot-manager's own seed. The value alone cannot say which wrote it, so the
+manager records the kver it last seeded, on durable state at
+`/var/lib/boot-manager/default-seeded`. That record is the tie-breaker:
+
+- **saved == our record** -- still ours, so it follows the running type's tip as
+  the tip moves. Without this an upgraded machine silently reverts to the kernel
+  it was first seeded with, on every reboot, forever.
+- **saved != our record** -- a human moved it. Left alone until the entry it
+  names is reaped, at which point the repair below applies.
+- **no record** -- read as ours. Every such value was seeded by boot-manager,
+  which until the record existed was the only writer in the ordinary flow; the
+  alternative is leaving every existing install frozen. A deliberate pick made
+  before the record survives one pass, and re-pinning it makes it stick.
+- **saved is unset, or names a reaped entry** -- seed/repair to the running
+  type's tip, as before.
+
+Advancing onto a kernel that has never booted is only safe because systemd-boot
+counts attempts and demotes a default that fails (section 6.2). Where counting
+is off (`tries = 0`, the GRUB case) there is no fallback, so the manager waits
+until the tip has booted successfully at least once before following it.
 
 ## 7. Hard constraints on kernel packages
 

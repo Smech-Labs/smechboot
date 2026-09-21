@@ -5,6 +5,11 @@
 //! marker's existence is the signal; its content is only for debugging. Markers
 //! live on writable state, never in the sealed slice or on the ESP.
 //!
+//! The same dir holds `default-seeded`: the kver boot-manager last wrote as the
+//! loader's saved default. It lives here, not on the ESP, because it must not be
+//! lost when the FAT one is -- it is what lets a pass tell its own seed from a
+//! user's menu pick (see [`crate::policy::choose_default`]).
+//!
 //! The running kver is read from `/proc/sys/kernel/osrelease` (identical to
 //! `uname -r`). At image-build / compose time there is no running kernel -- the
 //! operator constructs the journal with [`RunningSource::Absent`], which makes
@@ -59,6 +64,10 @@ impl VarJournal {
     fn marker(&self, kver: &str) -> PathBuf {
         self.booted_dir().join(kver)
     }
+
+    fn seeded_file(&self) -> PathBuf {
+        self.state_dir.join("default-seeded")
+    }
 }
 
 /// Guards the markers dir against an externally-supplied kver.
@@ -97,5 +106,27 @@ impl BootJournal for VarJournal {
         // Idempotent: re-marking an already-good kver is a harmless overwrite.
         crate::atomic::write(&marker, format!("{kver}\n").as_bytes())
             .map_err(|e| Error::Journal(format!("write {}: {e}", marker.display())))
+    }
+
+    fn seeded_default(&self) -> Result<Option<String>, Error> {
+        let path = self.seeded_file();
+        match fs::read_to_string(&path) {
+            Ok(s) => {
+                let t = s.trim();
+                Ok((!t.is_empty()).then(|| t.to_string()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(Error::Journal(format!("read {}: {e}", path.display()))),
+        }
+    }
+
+    fn record_seeded_default(&mut self, kver: &str) -> Result<(), Error> {
+        valid_kver(kver)?;
+        fs::create_dir_all(&self.state_dir)
+            .map_err(|e| Error::Journal(format!("mkdir {}: {e}", self.state_dir.display())))?;
+        let path = self.seeded_file();
+        vlog!("journal: seeded default {kver} -> {}", path.display());
+        crate::atomic::write(&path, format!("{kver}\n").as_bytes())
+            .map_err(|e| Error::Journal(format!("write {}: {e}", path.display())))
     }
 }

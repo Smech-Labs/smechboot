@@ -245,6 +245,7 @@ impl InitrdProvider for FakeInitrd {
 struct FakeJournal {
     running: Option<String>,
     good: Vec<String>,
+    seeded: Option<String>,
 }
 impl BootJournal for FakeJournal {
     fn running_kver(&self) -> Result<Option<String>, Error> {
@@ -255,6 +256,13 @@ impl BootJournal for FakeJournal {
     }
     fn report_booted(&mut self, kver: &str) -> Result<(), Error> {
         self.good.push(kver.to_string());
+        Ok(())
+    }
+    fn seeded_default(&self) -> Result<Option<String>, Error> {
+        Ok(self.seeded.clone())
+    }
+    fn record_seeded_default(&mut self, kver: &str) -> Result<(), Error> {
+        self.seeded = Some(kver.to_string());
         Ok(())
     }
 }
@@ -287,6 +295,7 @@ fn manager_rolls_bls_entries_to_match_the_keepset() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: vec!["6.18.2-stable".to_string(), "6.18.1-stable".to_string()],
+        seeded: None,
     };
 
     let mut mgr = Manager::new(source, kernel_cache, esp, initrd, journal, RetentionConfig { extra: 1 });
@@ -435,4 +444,16 @@ fn a_kver_ending_in_plus_is_not_read_as_a_counter() {
 
     assert_eq!(entry_names(boot.path()), ["abcd-6.18.2+.conf"]);
     assert_eq!(esp.default_entry().unwrap().as_deref(), Some("6.18.2+"));
+}
+
+/// `tries` is what tells the manager whether a default that fails to boot will
+/// demote itself, which is what gates advancing the saved default onto a kernel
+/// that has never booted.
+#[test]
+fn counts_boots_reports_whether_boot_counting_is_on() {
+    let boot = tempdir().unwrap();
+    let counting = SystemdBootEsp::new(counting_cfg(boot.path()), MemoryEntryDefault::default());
+    assert!(counting.counts_boots());
+    let plain = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    assert!(!plain.counts_boots());
 }

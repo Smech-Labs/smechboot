@@ -279,6 +279,10 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
         vlog!("esp: saved default -> {id}");
         self.default.set(&id)
     }
+
+    fn counts_boots(&self) -> bool {
+        self.cfg.tries > 0
+    }
 }
 
 // --- saved-default backends -------------------------------------------------

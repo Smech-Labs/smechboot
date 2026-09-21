@@ -59,6 +59,14 @@ arguments.
     Reaping is refused outright when the running kernel cannot be determined: the
     keep-set is still ensured, nothing is removed, and the report says so.
 
+    The pass also keeps the loader's saved default current. Under
+    *default @saved* the default boot entry is firmware state that a user can
+    set from the menu, so `boot-manager` moves it only when it is the one who
+    put it there: it seeds an unset default, repairs one naming a reaped entry,
+    and advances its own earlier seed as the tip moves -- but a default a user
+    picked is left alone for as long as the entry exists. See
+    */var/lib/boot-manager/default-seeded* under FILES.
+
 `mount-modules`
 :   Serve the running kernel's modules at */lib/modules/\<kver\>*. `update`
     materializes kernels with mounts, and mounts do not survive a reboot, so
@@ -168,6 +176,12 @@ arguments.
 
 */var/lib/boot-manager/booted/\<kver\>*
 :   Successful-boot markers written by `boot-manager report-booted`.
+
+*/var/lib/boot-manager/default-seeded*
+:   The kver `boot-manager` last wrote as the loader's saved default. A user's
+    menu pick lands in the same firmware variable, so this record is what tells
+    the two apart: a saved default still matching it follows the tip as the tip
+    moves, one that differs is a deliberate pick and is left alone.
 
 *$BOOT/loader/entries/\<token\>-\<kver\>.conf*
 :   The boot entries written per kept kernel, with the kernel and initrd copies

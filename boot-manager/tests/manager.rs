@@ -81,7 +81,7 @@ impl KernelCache for FakeCache {
 
 /// Records shared with the test so it can inspect the ESP after the `Manager`
 /// has taken ownership of the writer.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct FakeEsp {
     /// kver -> initrd key that was placed for it.
     placed: Rc<RefCell<BTreeMap<String, String>>>,
@@ -89,6 +89,20 @@ struct FakeEsp {
     /// Make `set_default` fail: "efivars" as unreachable EFI variables, anything
     /// else as an ordinary ESP error.
     refuse_default: Option<&'static str>,
+    /// Whether this loader counts boot attempts (systemd-boot with `tries > 0`).
+    counted: bool,
+}
+
+/// Defaults model systemd-boot as deployed: boot counting on.
+impl Default for FakeEsp {
+    fn default() -> Self {
+        FakeEsp {
+            placed: Rc::default(),
+            default: Rc::default(),
+            refuse_default: None,
+            counted: true,
+        }
+    }
 }
 
 impl EspWriter for FakeEsp {
@@ -119,6 +133,9 @@ impl EspWriter for FakeEsp {
         *self.default.borrow_mut() = Some(kernel.kver.clone());
         Ok(())
     }
+    fn counts_boots(&self) -> bool {
+        self.counted
+    }
 }
 
 #[derive(Default)]
@@ -133,9 +150,12 @@ impl InitrdProvider for FakeInitrd {
     }
 }
 
+#[derive(Default)]
 struct FakeJournal {
     running: Option<String>,
     good: BTreeSet<String>,
+    /// Shared with the test so it can read back what the pass recorded.
+    seeded: Rc<RefCell<Option<String>>>,
 }
 
 impl BootJournal for FakeJournal {
@@ -147,6 +167,13 @@ impl BootJournal for FakeJournal {
     }
     fn report_booted(&mut self, kver: &str) -> Result<(), Error> {
         self.good.insert(kver.to_string());
+        Ok(())
+    }
+    fn seeded_default(&self) -> Result<Option<String>, Error> {
+        Ok(self.seeded.borrow().clone())
+    }
+    fn record_seeded_default(&mut self, kver: &str) -> Result<(), Error> {
+        *self.seeded.borrow_mut() = Some(kver.to_string());
         Ok(())
     }
 }
@@ -167,6 +194,7 @@ fn keeps_tip_plus_extra_and_reaps_the_rest() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
     };
     let mut mgr = Manager::new(
         source(),
@@ -189,6 +217,7 @@ fn copies_kept_out_to_cache_and_reaps_only_the_cache() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
     };
     let cache = FakeCache::default();
     let mut mgr = Manager::new(
@@ -232,6 +261,7 @@ fn already_cached_kernel_is_not_reimported() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string()].into(),
+        ..FakeJournal::default()
     };
     let mut mgr = Manager::new(
         source(),
@@ -260,6 +290,7 @@ fn kept_kernel_survives_usr_being_reaped() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string()].into(),
+        ..FakeJournal::default()
     };
     let mut mgr = Manager::new(
         empty_source,
@@ -283,6 +314,7 @@ fn esp_is_placed_with_the_resolved_artifact_key() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string()].into(),
+        ..FakeJournal::default()
     };
     let esp = FakeEsp::default();
     let mut mgr = Manager::new(
@@ -308,7 +340,11 @@ fn saved_user_pick_is_preserved_when_still_kept() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+        // We last seeded the tip; the saved value has since moved off it, so a
+        // human did that at the menu.
+        seeded: Rc::new(RefCell::new(Some("6.18.2-stable".to_string()))),
     };
+    let seeded = journal.seeded.clone();
     let esp = FakeEsp::default();
     // User previously selected the non-tip 6.18.1 at the menu (@saved).
     *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
@@ -325,6 +361,87 @@ fn saved_user_pick_is_preserved_when_still_kept() {
     // 6.18.1 is still in the keep-set, so the pick is honored, not reset to tip.
     assert_eq!(report.default.as_deref(), Some("6.18.1-stable"));
     assert_eq!(esp.default.borrow().as_deref(), Some("6.18.1-stable"));
+    // Nothing was written, so the record still names our own last seed.
+    assert_eq!(seeded.borrow().as_deref(), Some("6.18.2-stable"));
+}
+
+/// The upgrade case this record exists for: boot-manager seeded the default
+/// itself, the tip has since moved, and nobody overrode it -- so the default
+/// follows, and the new value is recorded as ours for next time.
+#[test]
+fn our_own_saved_default_advances_to_the_new_tip_and_is_recorded() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+        seeded: Rc::new(RefCell::new(Some("6.18.1-stable".to_string()))),
+    };
+    let seeded = journal.seeded.clone();
+    let esp = FakeEsp::default();
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.default.as_deref(), Some("6.18.2-stable"));
+    assert_eq!(esp.default.borrow().as_deref(), Some("6.18.2-stable"));
+    assert_eq!(seeded.borrow().as_deref(), Some("6.18.2-stable"));
+}
+
+/// An install that predates the record: the saved value is adopted as ours and
+/// advances, which is what unfreezes machines already stuck on an old default.
+#[test]
+fn an_unrecorded_saved_default_is_adopted_and_advances() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let seeded = journal.seeded.clone();
+    let esp = FakeEsp::default();
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.default.as_deref(), Some("6.18.2-stable"));
+    assert_eq!(seeded.borrow().as_deref(), Some("6.18.2-stable"));
+}
+
+/// A seed that never reached firmware must not be recorded as ours -- otherwise
+/// the next pass would believe it owns a value it never wrote.
+#[test]
+fn a_seed_that_could_not_be_saved_is_not_recorded() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let seeded = journal.seeded.clone();
+    let esp = FakeEsp { refuse_default: Some("efivars"), ..FakeEsp::default() };
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert!(report.default_unsaved.is_some());
+    assert_eq!(*seeded.borrow(), None);
 }
 
 #[test]
@@ -332,6 +449,7 @@ fn dangling_saved_default_is_repaired_to_tip() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string()].into(),
+        ..FakeJournal::default()
     };
     let esp = FakeEsp::default();
     // Saved pick points at 6.18.0, which extra=0 will reap -> repair to tip.
@@ -352,7 +470,7 @@ fn dangling_saved_default_is_repaired_to_tip() {
 
 #[test]
 fn unknown_running_kernel_skips_reaping_but_still_ensures_keepset() {
-    let journal = FakeJournal { running: None, good: BTreeSet::new() };
+    let journal = FakeJournal { running: None, ..FakeJournal::default() };
     let esp = FakeEsp::default();
     let mut mgr = Manager::new(
         source(),
@@ -378,6 +496,7 @@ fn unreachable_efi_variables_leave_the_default_unsaved_but_finish_the_pass() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string()].into(),
+        ..FakeJournal::default()
     };
     let esp = FakeEsp { refuse_default: Some("efivars"), ..FakeEsp::default() };
     let mut mgr = Manager::new(
@@ -403,6 +522,7 @@ fn any_other_failure_to_save_the_default_still_fails_the_pass() {
     let journal = FakeJournal {
         running: Some("6.18.2-stable".to_string()),
         good: ["6.18.2-stable".to_string()].into(),
+        ..FakeJournal::default()
     };
     let esp = FakeEsp { refuse_default: Some("exit status: 1"), ..FakeEsp::default() };
     let mut mgr = Manager::new(
