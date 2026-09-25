@@ -114,3 +114,40 @@ fn path_traversal_kvers_are_rejected() {
     }
     assert!(host.generator().calls.is_empty(), "a rejected kver never reaches the generator");
 }
+
+/// `{sysroot}` is `/` unless set -- the live system is its own root.
+#[test]
+fn sysroot_defaults_to_slash_and_is_substituted() {
+    let template: Vec<String> = ["dracut", "--sysroot", "{sysroot}", "{output}"].iter().map(|s| s.to_string()).collect();
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+
+    let state = TempDir::new().unwrap();
+    let mut live = HostInitrd::new(state.path(), template.clone(), MemoryGenerator::default());
+    live.resolve(&k, Path::new("/m")).unwrap();
+    assert_eq!(live.generator().calls[0][2], "/");
+
+    let state = TempDir::new().unwrap();
+    let mut offline =
+        HostInitrd::new(state.path(), template, MemoryGenerator::default()).with_sysroot("/mnt/target");
+    offline.resolve(&k, Path::new("/m")).unwrap();
+    assert_eq!(offline.generator().calls[0][2], "/mnt/target");
+}
+
+/// The installer's pass and the installed system's first pass differ only in
+/// where they are rooted. Keying on the substituted argv would make the booted
+/// system throw away the initrd its installer built and regenerate it.
+#[test]
+fn the_cache_key_does_not_depend_on_the_sysroot() {
+    let template: Vec<String> = ["dracut", "--sysroot", "{sysroot}", "{output}"].iter().map(|s| s.to_string()).collect();
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+    let state = TempDir::new().unwrap();
+
+    let mut offline =
+        HostInitrd::new(state.path(), template.clone(), MemoryGenerator::default()).with_sysroot("/mnt/target");
+    let built = offline.resolve(&k, Path::new("/m")).unwrap().unwrap();
+
+    let mut live = HostInitrd::new(state.path(), template, MemoryGenerator::default());
+    let reused = live.resolve(&k, Path::new("/m")).unwrap().unwrap();
+    assert_eq!(built, reused);
+    assert!(live.generator().calls.is_empty(), "the live pass is a cache hit");
+}

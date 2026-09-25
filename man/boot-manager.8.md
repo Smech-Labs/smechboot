@@ -127,11 +127,20 @@ arguments.
     */etc/kernel/cmdline*, which would bake the build host's identity and root
     device into somebody else's image.
 
-    The initrd *tier* must be one that reads no modules, which today means
-    `none`. The compose pass extracts *vmlinuz* out of the image and nothing
-    else, so a generator would be handed an empty module tree and would still
-    produce an initrd -- one with no drivers in it, that the pass would then
-    point a boot entry at. The combination is refused before the pass runs.
+    With tier `none` only *vmlinuz* is read out of the image. With tier
+    `host` the kernel's module tree is read out as well, for the generator to
+    build from, and removed again when the pass ends: it stands in for the
+    module mount a running system gets, and would otherwise sit uncompressed
+    in the image beside the kernel image it came from. The generated initrd
+    stays cached under `--state`, so the composed system's first `update`
+    reuses it rather than generating again.
+
+`--sysroot` *dir*
+:   The root filesystem the pass is for, substituted for `{sysroot}` in the
+    initrd *template*. Defaults to */*. With `--offline`, a template that
+    names `{sysroot}` requires it: */* is then the build host, and an initrd
+    generated from the build host's own tooling and configuration is an
+    initrd for the wrong system. The pass is refused before it starts.
 
 ## mount-modules
 
@@ -212,6 +221,17 @@ boot-manager update --offline \
     --config image/etc/boot-manager.toml \
     --usr    image/usr/lib/kernels \
     --state  image/var/lib/boot-manager
+```
+
+Install onto a mounted target whose storage needs an initrd, with a
+*template* that names `{sysroot}`:
+
+```
+boot-manager update --offline \
+    --config  /mnt/etc/boot-manager.toml \
+    --usr     /mnt/usr/lib/kernels \
+    --state   /mnt/var/lib/boot-manager \
+    --sysroot /mnt
 ```
 
 # SEE ALSO

@@ -23,7 +23,7 @@
 //! [`MemoryMounter`] for tests and dry runs. Everything else -- copy-out,
 //! metadata, layout, reaping -- is plain filesystem work.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -406,27 +406,46 @@ fn cmdline(cmd: &Command) -> String {
 /// section 9 anticipates exactly this ("reading `vmlinuz` out of an image may
 /// need an unprivileged erofs extractor rather than a mount").
 ///
-/// **This materializes less than a mount does, deliberately.** It extracts
-/// `vmlinuz` and nothing else, because that is all the ESP write consumes; a
-/// full extraction would unpack the entire depmod'd module tree into the image
-/// being built, duplicating -- uncompressed -- the `image.erofs` sitting beside
-/// it. The module overlay is not assembled at all: there is no running kernel
-/// to serve modules to, and `mount-modules` establishes the real mount on the
-/// first boot.
+/// **By default this materializes less than a mount does, deliberately.** It
+/// extracts `vmlinuz` and nothing else, because that is all the ESP write
+/// consumes; a full extraction would unpack the entire depmod'd module tree into
+/// the image being built, duplicating -- uncompressed -- the `image.erofs`
+/// sitting beside it. The module overlay is not assembled at all: there is no
+/// running kernel to serve modules to, and `mount-modules` establishes the real
+/// mount on the first boot.
 ///
 /// The consequence is that a compose-time `update` promises a *bootable menu*,
 /// not a fully resident cache. That is the correct division: the entry points
 /// at a kernel whose bytes are on the ESP, and the cache completes itself when
 /// the system first runs. Do not use this backend on a live system, except as
 /// the fallback half of [`FallbackMounter`].
-#[derive(Debug, Clone)]
+///
+/// [`ExtractMounter::with_modules`] is the exception, for an initrd tier that
+/// reads modules: the module tree is extracted into the overlay's mount point
+/// so a generator finds a real tree there, and removed again when the backend
+/// is dropped -- the extraction stands in for a mount, so it goes away like
+/// one, instead of shadowing the real overlay on the first boot.
+/// Not `Clone`: a copy's drop would remove module trees the original still
+/// serves.
+#[derive(Debug)]
 pub struct ExtractMounter {
     extractor: PathBuf,
+    modules: bool,
+    /// Image mount points extracted this run, and the image each came from --
+    /// what `mount_overlay` reads the module tree out of.
+    images: BTreeMap<PathBuf, PathBuf>,
+    /// Overlay mount points a module tree was extracted into this run.
+    trees: BTreeSet<PathBuf>,
 }
 
 impl Default for ExtractMounter {
     fn default() -> Self {
-        ExtractMounter { extractor: PathBuf::from("fsck.erofs") }
+        ExtractMounter {
+            extractor: PathBuf::from("fsck.erofs"),
+            modules: false,
+            images: BTreeMap::new(),
+            trees: BTreeSet::new(),
+        }
     }
 }
 
@@ -436,19 +455,30 @@ impl ExtractMounter {
         self.extractor = path.into();
         self
     }
+
+    /// Also extract each kernel's module tree, for the length of this backend's
+    /// life. See the type docs.
+    pub fn with_modules(mut self) -> Self {
+        self.modules = true;
+        self
+    }
+
+    fn extract(&self, image: &Path, inner: &Path, out: &Path) -> Result<(), Error> {
+        // With --path naming a single file, --extract is the output FILE; naming
+        // a directory, it is the directory the contents are unpacked into.
+        run(Command::new(&self.extractor)
+            .arg(format!("--extract={}", out.display()))
+            .arg(format!("--path={}", Path::new("/").join(inner).display()))
+            .arg("--overwrite")
+            .arg("--no-preserve-owner")
+            .arg(image))
+    }
 }
 
 impl Mounter for ExtractMounter {
     fn mount_erofs(&mut self, image: &Path, target: &Path) -> Result<(), Error> {
         mkdir_p(target)?;
-        // With --path naming a single file, --extract is the output FILE rather
-        // than a directory to unpack into.
-        run(Command::new(&self.extractor)
-            .arg(format!("--extract={}", target.join(IMAGE_VMLINUZ).display()))
-            .arg(format!("--path=/{IMAGE_VMLINUZ}"))
-            .arg("--overwrite")
-            .arg("--no-preserve-owner")
-            .arg(image))?;
+        self.extract(image, Path::new(IMAGE_VMLINUZ), &target.join(IMAGE_VMLINUZ))?;
         if !target.join(IMAGE_VMLINUZ).exists() {
             return Err(Error::Store(format!(
                 "{} extracted no vmlinuz from {}",
@@ -456,15 +486,33 @@ impl Mounter for ExtractMounter {
                 image.display()
             )));
         }
+        self.images.insert(target.to_path_buf(), image.to_path_buf());
         Ok(())
     }
 
-    /// No lower tree was extracted, so there is nothing to stack. The mount
-    /// point is created so `modules_dir()` resolves to a real path for anything
-    /// that only inspects it; an initrd tier that reads modules out of it will
-    /// find it empty, which is why the compose pass runs the `none` tier.
-    fn mount_overlay(&mut self, _lower: &Path, _upper: &Path, _work: &Path, target: &Path) -> Result<(), Error> {
-        mkdir_p(target)
+    /// Without [`ExtractMounter::with_modules`] no lower tree was extracted, so
+    /// there is nothing to stack: the mount point is created so `modules_dir()`
+    /// resolves to a real path, and it stays empty. With it, the module tree is
+    /// read out of the image into the mount point; `upper` and `work` go unused,
+    /// since nothing is built against the tree offline.
+    fn mount_overlay(&mut self, lower: &Path, _upper: &Path, _work: &Path, target: &Path) -> Result<(), Error> {
+        mkdir_p(target)?;
+        if !self.modules {
+            return Ok(());
+        }
+        let (image_mnt, image) = self
+            .images
+            .iter()
+            .find(|(mnt, _)| lower.starts_with(mnt))
+            .ok_or_else(|| {
+                Error::Store(format!("no image was extracted beneath {}; cannot read modules", lower.display()))
+            })?;
+        let inner = lower.strip_prefix(image_mnt).expect("found by starts_with").to_path_buf();
+        let image = image.clone();
+        vlog!("extract modules {} -> {}", inner.display(), target.display());
+        // Recorded before extracting, so a partial tree is cleaned up too.
+        self.trees.insert(target.to_path_buf());
+        self.extract(&image, &inner, target)
     }
 
     fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
@@ -483,8 +531,27 @@ impl Mounter for ExtractMounter {
 
     /// "Already materialized", which for this backend means the extraction
     /// already happened -- what makes a repeated compose pass a no-op.
+    ///
+    /// With modules, only what this run extracted counts: an earlier run's
+    /// module tree was removed on drop, and `mount_overlay` needs the image
+    /// `mount_erofs` records, so both are redone.
     fn is_mounted(&self, target: &Path) -> Result<bool, Error> {
+        if self.modules {
+            return Ok(self.images.contains_key(target) || self.trees.contains(target));
+        }
         Ok(target.join(IMAGE_VMLINUZ).exists())
+    }
+}
+
+impl Drop for ExtractMounter {
+    fn drop(&mut self) {
+        for tree in &self.trees {
+            vlog!("rm -r extracted modules {}", tree.display());
+            let emptied = fsops::remove_dir_idem(tree).and_then(|()| fsops::mkdir_p(tree));
+            if let Err(e) = emptied {
+                eprintln!("warning: cannot remove extracted module tree: {e}");
+            }
+        }
     }
 }
 
@@ -593,6 +660,14 @@ impl MounterBackend {
         } else {
             MounterBackend::Fallback(FallbackMounter::new(SystemMounter::default(), ExtractMounter::default()))
         }
+    }
+
+    /// The backend for the compose-time pass: read out of the image, never
+    /// mount. The module tree is read out too when the initrd tier reads it,
+    /// so a generator is not handed an empty directory to build from.
+    pub fn offline(tier: InitrdTier) -> Self {
+        let extract = ExtractMounter::default();
+        MounterBackend::Extract(if tier.reads_modules() { extract.with_modules() } else { extract })
     }
 }
 

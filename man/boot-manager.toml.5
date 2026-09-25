@@ -116,13 +116,21 @@ That kernel's materialized module tree, as boot\-manager serves it\.
 \f[B]\f[CB]{output}\f[B]\f[R]
 Where the generated initrd must be written\. A template that omits this
 placeholder produces nothing and is reported as an error\.
+.TP
+\f[B]\f[CB]{sysroot}\f[B]\f[R]
+The root filesystem the initrd is for: \f[I]/\f[R] on a running system, the
+\f[CR]\-\-sysroot\f[R] of an \f[CR]update \-\-offline\f[R] pass\. Pass it to a generator that
+takes one (dracut's \f[CR]\-\-sysroot\f[R]) so its modules, rules and
+configuration come from that system rather than from whatever machine
+runs the pass\.
 .PP
 \f[CR]boot\-manager\f[R] carries no knowledge of any particular generator: dracut,
 mkinitcpio or a bespoke script all drop in here, and choosing the flags \-\-
 including whether to bundle early microcode \-\- is the template's business\.
 Generated initrds are cached under \f[I]/var/lib/boot\-manager/initrds/<kver>/\f[R]
 and keyed by (\f[I]kver\f[R], \f[I]template\f[R]), so changing this line regenerates and
-reaps what it supersedes\.
+reaps what it supersedes\. The key is taken before substitution, so a
+compose\-time pass and the composed system's own passes share it\.
 
 .SH "COMPOSE\-TIME USE"
 .PP
@@ -133,11 +141,11 @@ run\-time fallbacks are deliberately refused: the build host's
 fallback would bake the builder's identity and root device into somebody else's
 image\. An image builder knows both values, so it must say so\.
 .PP
-The initrd \f[I]tier\f[R] must likewise be one that reads no modules, which today
-means \f[CR]none\f[R]\. The compose pass extracts \f[I]vmlinuz\f[R] and nothing else, so a
-generating tier would read an empty module tree and produce a driverless
-initrd; \f[CR]boot\-manager\f[R] refuses the combination rather than composing an image
-that fails at its first boot\.
+Tier \f[CR]host\f[R] works offline: the compose pass reads the kernel's module tree
+out of its image for the generator and removes it when the pass ends\. A
+\f[I]template\f[R] that names \f[CR]{sysroot}\f[R] then needs \f[CR]update \-\-sysroot\f[R], since \f[I]/\f[R] is
+the build host rather than the image; \f[CR]boot\-manager\f[R] refuses the pass without
+it\.
 .PP
 \f[I]boot_root\f[R] should likewise point into the tree being composed, as should
 \f[CR]\-\-usr\f[R] and \f[CR]\-\-state\f[R]\.
@@ -186,6 +194,22 @@ extra       = 0
 
 [initrd]
 tier = "none"
+.fi
+.RE
+.PP
+A system installed onto hardware whose storage driver is a module, generating
+a generic initrd with dracut both at install time and on every later update:
+.RS
+.PP
+.nf
+boot_root   = "/boot"
+entry_token = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+timeout     = 3
+extra       = 1
+
+[initrd]
+tier     = "host"
+template = ["dracut", "\-\-sysroot", "{sysroot}", "\-\-kmoddir", "{modules_dir}", "\-\-no\-hostonly", "\-\-force", "{output}", "{kver}"]
 .fi
 .RE
 

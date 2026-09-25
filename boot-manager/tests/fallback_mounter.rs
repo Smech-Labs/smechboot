@@ -175,3 +175,11 @@ fn the_live_backend_falls_back_only_when_the_initrd_reads_no_modules() {
     assert!(matches!(MounterBackend::live(InitrdTier::Host), MounterBackend::System(_)));
     assert!(matches!(MounterBackend::live(InitrdTier::Thin), MounterBackend::System(_)));
 }
+
+/// Offline never mounts, whatever the tier; the tier only decides whether the
+/// module tree is read out as well.
+#[test]
+fn the_offline_backend_always_extracts() {
+    assert!(matches!(MounterBackend::offline(InitrdTier::None), MounterBackend::Extract(_)));
+    assert!(matches!(MounterBackend::offline(InitrdTier::Host), MounterBackend::Extract(_)));
+}

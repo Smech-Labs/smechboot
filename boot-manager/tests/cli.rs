@@ -154,12 +154,11 @@ fn a_flag_missing_its_value_is_an_error_in_every_subcommand() {
     }
 }
 
-/// The compose pass extracts vmlinuz and nothing else, so a generator would be
-/// handed an empty module tree -- and would still produce an initrd, with no
-/// drivers in it, that the pass then points a boot entry at. The image would
-/// fail at boot on somebody else's machine, so refuse the combination up front.
+/// Offline, `/` is the build host. A template that names `{sysroot}` wants
+/// the image's root, so running it against the builder's dracut modules and
+/// config would bake the wrong system's initrd -- refuse unless it is given.
 #[test]
-fn offline_refuses_an_initrd_tier_that_reads_modules() {
+fn offline_host_tier_naming_sysroot_needs_sysroot() {
     let state = TempDir::new().unwrap();
     let usr = TempDir::new().unwrap();
     let boot = TempDir::new().unwrap();
@@ -168,7 +167,7 @@ fn offline_refuses_an_initrd_tier_that_reads_modules() {
         &cfg,
         format!(
             "boot_root = \"{}\"\nentry_token = \"tok\"\ncmdline = \"root=LABEL=r ro\"\n\n\
-             [initrd]\ntier = \"host\"\ntemplate = [\"dracut\", \"{{output}}\"]\n",
+             [initrd]\ntier = \"host\"\ntemplate = [\"dracut\", \"--sysroot\", \"{{sysroot}}\", \"{{output}}\"]\n",
             boot.path().display()
         ),
     )
@@ -185,16 +184,107 @@ fn offline_refuses_an_initrd_tier_that_reads_modules() {
         usr.path().to_str().unwrap(),
     ];
     let out = run(&args);
-
-    assert!(!out.status.success(), "offline + host tier must not be accepted");
+    assert!(!out.status.success(), "offline {{sysroot}} without --sysroot must not be accepted");
     let text = stderr(&out);
-    assert!(text.contains("--offline"), "error should name the mode:\n{text}");
-    assert!(text.contains("host"), "error should name the tier:\n{text}");
+    assert!(text.contains("--sysroot"), "error should name the missing flag:\n{text}");
     assert!(!boot.path().join("loader").exists(), "the pass started anyway");
 
-    // The same config is fine on a live run -- it is the combination that is
-    // refused, not the tier.
-    let live: Vec<&str> = args.iter().copied().filter(|a| *a != "--offline").collect();
-    let text = stderr(&run(&live));
-    assert!(!text.contains("initrd tier"), "the host tier must be fine live:\n{text}");
+    let mut with: Vec<&str> = args.to_vec();
+    with.extend(["--sysroot", usr.path().to_str().unwrap()]);
+    let out = run(&with);
+    assert!(out.status.success(), "with --sysroot the pass runs:\n{}", stderr(&out));
+}
+
+fn have_erofs_tools() -> bool {
+    ["mkfs.erofs", "fsck.erofs"].iter().all(|t| Command::new(t).arg("--help").output().is_ok())
+}
+
+/// The install-time pass on hardware that needs an initrd to reach root: the
+/// offline pass reads the module tree out of the image for the generator,
+/// substitutes `{sysroot}`, points the entry at the result, and leaves no
+/// uncompressed module tree behind in the image's `/var`.
+#[test]
+fn offline_host_tier_generates_from_the_extracted_module_tree() {
+    if !have_erofs_tools() {
+        eprintln!("skip: erofs-utils not installed");
+        return;
+    }
+    const KVER: &str = "7.1.5-stable";
+    let work = TempDir::new().unwrap();
+    let root = work.path().join("root");
+    let usr = root.join("usr/lib/kernels");
+    let state = root.join("var/lib/boot-manager");
+    let boot = root.join("boot");
+    for d in [&usr, &state, &boot] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let src = work.path().join("src");
+    let modules = src.join("lib/modules").join(KVER);
+    std::fs::create_dir_all(modules.join("kernel/drivers/mmc")).unwrap();
+    std::fs::write(src.join("vmlinuz"), b"KERNEL").unwrap();
+    std::fs::write(modules.join("modules.dep"), b"kernel/drivers/mmc/sdhci.ko:\n").unwrap();
+    std::fs::write(modules.join("kernel/drivers/mmc/sdhci.ko"), b"ko").unwrap();
+    let image = usr.join(format!("{KVER}.erofs"));
+    let out = Command::new("mkfs.erofs").arg(&image).arg(&src).output().unwrap();
+    assert!(out.status.success(), "mkfs.erofs: {}", stderr(&out));
+    std::fs::write(usr.join(format!("{KVER}.meta")), "type = \"stable\"\nrelease = 1\n").unwrap();
+    std::os::unix::fs::symlink(format!("{KVER}.erofs"), usr.join("default-stable")).unwrap();
+
+    // Stands in for dracut: records what it was handed and what it found.
+    let generator = work.path().join("gen.sh");
+    std::fs::write(
+        &generator,
+        "#!/bin/sh\nset -e\nprintf 'sysroot=%s\\n' \"$1\" > \"$3\"\n\
+         cat \"$2/modules.dep\" >> \"$3\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&generator, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let cfg = work.path().join("boot-manager.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "boot_root = \"{}\"\nentry_token = \"tok\"\ncmdline = \"root=LABEL=r ro\"\n\n\
+             [initrd]\ntier = \"host\"\ntemplate = [\"{}\", \"{{sysroot}}\", \"{{modules_dir}}\", \"{{output}}\"]\n",
+            boot.display(),
+            generator.display()
+        ),
+    )
+    .unwrap();
+
+    let out = run(&[
+        "update",
+        "--offline",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--state",
+        state.to_str().unwrap(),
+        "--usr",
+        usr.to_str().unwrap(),
+        "--sysroot",
+        root.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "offline host-tier pass failed:\n{}", stderr(&out));
+
+    let entries: Vec<_> = std::fs::read_dir(boot.join("loader/entries")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let entry = std::fs::read_to_string(&entries[0]).unwrap();
+    let line = entry.lines().find(|l| l.starts_with("initrd")).expect("the entry carries an initrd");
+    let placed = boot.join(line.split_whitespace().nth(1).unwrap().trim_start_matches('/'));
+    let initrd = std::fs::read_to_string(&placed).unwrap();
+    assert!(initrd.contains(&format!("sysroot={}", root.display())), "{initrd}");
+    assert!(initrd.contains("sdhci.ko"), "the generator saw the real module tree:\n{initrd}");
+
+    let modules_dir = state.join("kernels").join(KVER).join("modules");
+    assert!(modules_dir.is_dir(), "the overlay mount point stays for the first boot");
+    assert_eq!(
+        std::fs::read_dir(&modules_dir).unwrap().count(),
+        0,
+        "the extracted tree is gone, so it cannot shadow the first boot's overlay"
+    );
+    assert!(
+        state.join("initrds").join(KVER).read_dir().unwrap().count() == 1,
+        "the initrd stays cached for the first live pass to reuse"
+    );
 }

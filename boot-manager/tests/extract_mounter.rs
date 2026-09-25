@@ -150,3 +150,72 @@ fn a_missing_extractor_is_an_error_not_a_silent_skip() {
     let mut m = ExtractMounter::default().with_extractor("definitely-not-a-real-extractor");
     assert!(m.mount_erofs(&dir.path().join("x.erofs"), &dir.path().join("mnt")).is_err());
 }
+
+fn imported_cache(state: &Path, image: std::path::PathBuf, m: ExtractMounter) -> VarKernelCache<ExtractMounter> {
+    let mut cache = VarKernelCache::new(state, m);
+    cache
+        .import(&Kernel::new(KVER, "stable", 20260801), &KernelArtifacts { image, signature: None, devel: None })
+        .unwrap();
+    cache
+}
+
+/// An initrd tier that reads modules gets the real tree offline -- the case of
+/// an install onto hardware whose storage driver is a module.
+#[test]
+fn with_modules_extracts_the_module_tree_into_modules_dir() {
+    if !have_erofs_tools() {
+        eprintln!("skip: erofs-utils not installed");
+        return;
+    }
+    let usr = TempDir::new().unwrap();
+    let state = TempDir::new().unwrap();
+    let image = build_image(usr.path());
+
+    let mut cache = imported_cache(state.path(), image, ExtractMounter::default().with_modules());
+    cache.materialize(KVER).unwrap();
+
+    let modules_dir = cache.modules_dir(KVER).unwrap();
+    assert_eq!(fs::read(modules_dir.join("modules.dep")).unwrap(), b"# depmod output\n");
+    assert_eq!(fs::read(modules_dir.join("fake.ko")).unwrap().len(), 4096);
+    assert_eq!(fs::read(cache.vmlinuz(KVER).unwrap()).unwrap(), VMLINUZ);
+    let image_mnt = state.path().join("kernels").join(KVER).join("image");
+    assert!(!image_mnt.join("lib").exists(), "the tree lands only where modules_dir points");
+}
+
+/// The extraction stands in for a mount, so it goes when the backend does:
+/// left behind, it would duplicate the image uncompressed and sit under the
+/// first boot's real overlay.
+#[test]
+fn with_modules_removes_the_tree_on_drop_and_keeps_the_mount_point() {
+    if !have_erofs_tools() {
+        eprintln!("skip: erofs-utils not installed");
+        return;
+    }
+    let usr = TempDir::new().unwrap();
+    let state = TempDir::new().unwrap();
+    let image = build_image(usr.path());
+
+    let mut cache = imported_cache(state.path(), image.clone(), ExtractMounter::default().with_modules());
+    cache.materialize(KVER).unwrap();
+    let modules_dir = cache.modules_dir(KVER).unwrap();
+    drop(cache);
+
+    assert!(modules_dir.is_dir());
+    assert_eq!(fs::read_dir(&modules_dir).unwrap().count(), 0);
+    let vmlinuz = state.path().join("kernels").join(KVER).join("image/vmlinuz");
+    assert!(vmlinuz.exists(), "vmlinuz is the cache's own copy and stays");
+
+    // A second pass redoes the extraction rather than trusting the empty dir.
+    let mut cache = imported_cache(state.path(), image, ExtractMounter::default().with_modules());
+    cache.materialize(KVER).unwrap();
+    assert!(cache.modules_dir(KVER).unwrap().join("modules.dep").exists());
+}
+
+#[test]
+fn with_modules_without_an_extracted_image_is_an_error() {
+    let dir = TempDir::new().unwrap();
+    let mut m = ExtractMounter::default().with_modules();
+    let lower = dir.path().join("image/lib/modules").join(KVER);
+    let err = m.mount_overlay(&lower, &dir.path().join("u"), &dir.path().join("w"), &dir.path().join("m")).unwrap_err();
+    assert!(err.to_string().contains("no image was extracted"), "{err}");
+}

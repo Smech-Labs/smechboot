@@ -117,12 +117,20 @@ loudly rather than silently drop a setting.
     :   Where the generated initrd must be written. A template that omits this
         placeholder produces nothing and is reported as an error.
 
+    `{sysroot}`
+    :   The root filesystem the initrd is for: */* on a running system, the
+        `--sysroot` of an `update --offline` pass. Pass it to a generator that
+        takes one (dracut's `--sysroot`) so its modules, rules and
+        configuration come from that system rather than from whatever machine
+        runs the pass.
+
     `boot-manager` carries no knowledge of any particular generator: dracut,
     mkinitcpio or a bespoke script all drop in here, and choosing the flags --
     including whether to bundle early microcode -- is the template's business.
     Generated initrds are cached under */var/lib/boot-manager/initrds/\<kver\>/*
     and keyed by (*kver*, *template*), so changing this line regenerates and
-    reaps what it supersedes.
+    reaps what it supersedes. The key is taken before substitution, so a
+    compose-time pass and the composed system's own passes share it.
 
 # COMPOSE-TIME USE
 
@@ -133,11 +141,11 @@ run-time fallbacks are deliberately refused: the build host's
 fallback would bake the builder's identity and root device into somebody else's
 image. An image builder knows both values, so it must say so.
 
-The initrd *tier* must likewise be one that reads no modules, which today
-means `none`. The compose pass extracts *vmlinuz* and nothing else, so a
-generating tier would read an empty module tree and produce a driverless
-initrd; `boot-manager` refuses the combination rather than composing an image
-that fails at its first boot.
+Tier `host` works offline: the compose pass reads the kernel's module tree
+out of its image for the generator and removes it when the pass ends. A
+*template* that names `{sysroot}` then needs `update --sysroot`, since */* is
+the build host rather than the image; `boot-manager` refuses the pass without
+it.
 
 *boot_root* should likewise point into the tree being composed, as should
 `--usr` and `--state`.
@@ -181,6 +189,20 @@ extra       = 0
 
 [initrd]
 tier = "none"
+```
+
+A system installed onto hardware whose storage driver is a module, generating
+a generic initrd with dracut both at install time and on every later update:
+
+```toml
+boot_root   = "/boot"
+entry_token = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+timeout     = 3
+extra       = 1
+
+[initrd]
+tier     = "host"
+template = ["dracut", "--sysroot", "{sysroot}", "--kmoddir", "{modules_dir}", "--no-hostonly", "--force", "{output}", "{kver}"]
 ```
 
 # FILES

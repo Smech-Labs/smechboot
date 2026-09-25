@@ -18,7 +18,7 @@
 //!
 //! [initrd]
 //! tier     = "host"                    # none | host | thin
-//! template = ["dracut", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]
+//! template = ["dracut", "--sysroot", "{sysroot}", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]
 //! ```
 
 use std::path::PathBuf;
@@ -34,10 +34,10 @@ pub enum InitrdTier {
 impl InitrdTier {
     /// Whether this tier reads the kernel's module tree to build its initrd.
     ///
-    /// Such a tier needs a fully materialized cache. The compose-time pass does
-    /// not provide one: it extracts `vmlinuz` out of the image and nothing else
-    /// (see [`crate::var_cache::ExtractMounter`]), so the module tree it would
-    /// read is an empty directory.
+    /// Such a tier needs a real module tree. Live, that rules out the
+    /// extraction fallback, which reads `vmlinuz` alone; at compose time it
+    /// makes the extract backend read the module tree out as well (see
+    /// [`crate::var_cache::MounterBackend`]).
     pub fn reads_modules(self) -> bool {
         match self {
             InitrdTier::None => false,
@@ -59,8 +59,8 @@ impl std::fmt::Display for InitrdTier {
 #[derive(Debug, Clone)]
 pub struct InitrdConfig {
     pub tier: InitrdTier,
-    /// Host-tier command template; `{kver}`/`{modules_dir}`/`{output}` are
-    /// substituted per kernel. Ignored by the other tiers.
+    /// Host-tier command template; `{kver}`/`{modules_dir}`/`{output}`/
+    /// `{sysroot}` are substituted per kernel. Ignored by the other tiers.
     pub template: Vec<String>,
 }
 

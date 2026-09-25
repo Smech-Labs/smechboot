@@ -22,7 +22,7 @@ use boot_manager::var_journal::RunningSource;
 use boot_manager::vlog;
 use boot_manager::manager::list_or_none;
 use boot_manager::{
-    mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault, ExtractMounter,
+    mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault,
     HostInitrd, InitrdBackend, Manager, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
     SystemdBootConfig, SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
     OSRELEASE, VERSION,
@@ -67,7 +67,7 @@ fn usage() {
 
 usage:
   boot-manager update [--config <path>] [--state <dir>] [--usr <dir>]
-                      [--offline]
+                      [--offline] [--sysroot <dir>]
       Reconcile the boot menu to the keep-set: import kept kernels from
       /usr into the cache and ESP, reap the rest. <path> defaults to
       {DEFAULT_CONFIG}, <dir> to {DEFAULT_STATE}, --usr to
@@ -79,8 +79,13 @@ usage:
       user namespace cannot do). Point --usr, --state and the config's
       boot_root into the tree being composed; entry_token and cmdline
       must be set in the config, since the host's are not the image's.
-      The initrd tier must be one that reads no modules (none): the
-      compose pass extracts only vmlinuz, so there is no module tree.
+      With the host initrd tier the module tree is extracted as well,
+      for the generator to read, and removed once the pass is done.
+
+      --sysroot names the root filesystem the pass is for, substituted
+      for {{sysroot}} in the host initrd template (default /). Offline, a
+      template that names {{sysroot}} requires it: the generator would
+      otherwise build from the build host's own tooling and config.
 
   boot-manager mount-modules [--state <dir>] [--modules-root <dir>]
       Serve the running kernel's modules from the cache at
@@ -173,6 +178,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     let mut config: Option<String> = None;
     let mut usr = UsrKernelSource::DEFAULT_DIR.to_string();
     let mut offline = false;
+    let mut sysroot: Option<String> = None;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -180,6 +186,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
             "--state" => state = next_value(&mut it, "--state")?,
             "--usr" => usr = next_value(&mut it, "--usr")?,
             "--offline" => offline = true,
+            "--sysroot" => sysroot = Some(next_value(&mut it, "--sysroot")?),
             "--config" => config = Some(next_value(&mut it, "--config")?),
             other => return Err(format!("unknown flag {other:?}")),
         }
@@ -229,7 +236,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
 
     let source = UsrKernelSource::new(&usr);
     let mounter = if offline {
-        MounterBackend::Extract(ExtractMounter::default())
+        MounterBackend::offline(cfg.initrd.tier)
     } else {
         MounterBackend::live(cfg.initrd.tier)
     };
@@ -246,7 +253,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
         },
         EfiVarEntryDefault::default(),
     );
-    let initrd = build_initrd(&cfg, &state, offline)?;
+    let initrd = build_initrd(&cfg, &state, sysroot.as_deref(), offline)?;
     let journal = VarJournal::new(state.clone());
     // No running kernel at build time -- ensure the keep-set, never reap.
     let journal = if offline { journal.with_running(RunningSource::Absent) } else { journal };
@@ -272,24 +279,27 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
 fn build_initrd(
     cfg: &Config,
     state: &str,
+    sysroot: Option<&str>,
     offline: bool,
 ) -> Result<InitrdBackend<CommandGenerator>, String> {
     match cfg.initrd.tier {
         InitrdTier::Thin => Err("initrd tier is \"thin\", which is not yet implemented".to_string()),
-        // Offline the cache is not materialized, so a generator would be handed
-        // an empty module tree and would still produce something -- an initrd
-        // with no drivers in it, which the pass would then point an entry at.
-        // The image only fails much later, at boot, on somebody else's machine.
-        tier if offline && tier.reads_modules() => Err(format!(
-            "--offline cannot use the {tier} initrd tier: the compose pass extracts only \
-             vmlinuz, so the module tree a generator would read is empty"
-        )),
         InitrdTier::None => Ok(InitrdBackend::None(NoInitrd)),
-        InitrdTier::Host => Ok(InitrdBackend::Host(HostInitrd::new(
-            state.to_string(),
-            cfg.initrd.template.clone(),
-            CommandGenerator,
-        ))),
+        InitrdTier::Host => {
+            // The same safety property as entry_token and cmdline: offline, "/"
+            // is the build host, and an initrd built from its dracut modules
+            // and config is an initrd for the wrong system.
+            let names_sysroot = cfg.initrd.template.iter().any(|a| a.contains("{sysroot}"));
+            if offline && names_sysroot && sysroot.is_none() {
+                return Err("--offline needs --sysroot: the initrd template names {sysroot}, \
+                            and / is the build host, not the image"
+                    .to_string());
+            }
+            Ok(InitrdBackend::Host(
+                HostInitrd::new(state.to_string(), cfg.initrd.template.clone(), CommandGenerator)
+                    .with_sysroot(sysroot.unwrap_or("/")),
+            ))
+        }
     }
 }
 

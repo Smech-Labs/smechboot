@@ -329,6 +329,23 @@ streaming copy and N bounds real disk use. Either way the same X cap applies.
   (~16 MiB) stays in the cache dir, shadowed by the erofs mount from first boot
   onward, in exchange for making a repeated compose pass a no-op.
 
+  **Amended 2026-09-24: offline host tier.** An install onto hardware whose
+  storage driver is a module (an sdhci eMMC controller, first seen) needs an
+  initrd from the install pass itself, and the original refusal of any
+  module-reading tier offline left no way to get one. So with the *host* tier
+  `MounterBackend::offline` runs `ExtractMounter::with_modules`: the overlay
+  step reads `lib/modules/<kver>` out of the image into the overlay's mount
+  point, where the generator's `{modules_dir}` points, and the backend removes
+  it on drop -- the extraction stands in for a mount, so it goes away like
+  one rather than sitting uncompressed in the image and under the first
+  boot's real overlay. With modules, `is_mounted` answers only for this run,
+  so every pass re-extracts. The template gains `{sysroot}` (`--sysroot`,
+  default `/`) so the generator builds from the target's tooling and config,
+  and offline a template naming it requires the flag, the same rule as
+  entry_token and cmdline. The initrd cache key is taken before
+  substitution, so the installed system's first live pass reuses the initrd
+  its installer built.
+
   Offline never sets a saved default -- the manager only touches it when a
   running kernel is known -- so `loader.conf` keeps `default @saved` and
   systemd-boot falls through to its own ordering. With a single seeded entry

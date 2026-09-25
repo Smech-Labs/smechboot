@@ -62,10 +62,12 @@ fn the_dracut_example_really_drives_the_host_tier() {
         .filter_map(|ex| Config::parse(ex).ok())
         .filter(|c| c.initrd.tier == boot_manager::InitrdTier::Host)
         .collect();
-    assert_eq!(hosts.len(), 1, "expected exactly one host-tier example");
-    let tmpl = hosts[0].initrd.template.join(" ");
-    for placeholder in ["{kver}", "{modules_dir}", "{output}"] {
-        assert!(tmpl.contains(placeholder), "host example omits {placeholder}: {tmpl}");
+    assert!(!hosts.is_empty(), "expected a host-tier example");
+    for host in &hosts {
+        let tmpl = host.initrd.template.join(" ");
+        for placeholder in ["{kver}", "{modules_dir}", "{output}"] {
+            assert!(tmpl.contains(placeholder), "host example omits {placeholder}: {tmpl}");
+        }
     }
 }
 
@@ -80,7 +82,7 @@ fn every_setting_the_parser_accepts_is_documented() {
     for tier in ["none", "host", "thin"] {
         assert!(defines(&page, &format!("`{tier}`")), "tier {tier:?} has no entry");
     }
-    for placeholder in ["{kver}", "{modules_dir}", "{output}"] {
+    for placeholder in ["{kver}", "{modules_dir}", "{output}", "{sysroot}"] {
         assert!(page.contains(placeholder), "template placeholder {placeholder} undocumented");
     }
 }
@@ -88,7 +90,7 @@ fn every_setting_the_parser_accepts_is_documented() {
 #[test]
 fn every_cli_flag_is_documented() {
     let page = man("boot-manager.8");
-    for flag in ["--config", "--state", "--usr", "--offline", "--modules-root", "--verbose", "--version"] {
+    for flag in ["--config", "--state", "--usr", "--offline", "--sysroot", "--modules-root", "--verbose", "--version"] {
         assert!(page.contains(flag), "boot-manager(8) does not document {flag}");
     }
     for cmd in ["update", "mount-modules", "report-booted"] {

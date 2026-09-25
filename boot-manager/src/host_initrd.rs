@@ -1,15 +1,19 @@
 //! Host-generated initrd (tier 3): shell out to a generator command named
 //! entirely by config, so boot-manager carries no knowledge of any specific
 //! tool. The config supplies a command template -- an argv whose elements may
-//! contain the placeholders `{kver}`, `{modules_dir}`, and `{output}` -- which
-//! `resolve` substitutes and hands to a [`Generator`] to run. dracut,
+//! contain the placeholders `{kver}`, `{modules_dir}`, `{output}` and
+//! `{sysroot}` -- which `resolve` substitutes and hands to a [`Generator`] to
+//! run. dracut,
 //! mkinitcpio, or a bespoke script all drop in with zero code here; picking the
 //! flags (including whether to bundle early microcode) is the template's job.
 //!
 //! Generated initrds are cached under `<state>/initrds/<kver>/<key>.img`, keyed
 //! by an inputs hash of `(kver, template)`. A unique `<kver>` already pins the
 //! module content (the crate-wide invariant), so hashing the modules themselves
-//! is unnecessary; the template stands in for "engine + config". `resolve`
+//! is unnecessary; the template stands in for "engine + config". It is hashed
+//! before substitution, so a compose-time pass rooted elsewhere and the booted
+//! system's own pass share a key -- which is what lets the booted system reuse
+//! the initrd its installer built. `resolve`
 //! regenerates only on a cache miss and reaps superseded keys so `/var` does not
 //! accumulate stale images.
 
@@ -31,8 +35,14 @@ pub trait Generator {
 pub struct HostInitrd<G: Generator> {
     /// Initrd cache root: `<state>/initrds`.
     dir: PathBuf,
-    /// Command template; elements may contain `{kver}`/`{modules_dir}`/`{output}`.
+    /// Command template; elements may contain `{kver}`/`{modules_dir}`/
+    /// `{output}`/`{sysroot}`.
     template: Vec<String>,
+    /// The root filesystem the initrd is for: `/` on a live system, the tree
+    /// being composed at compose time. The generator's own tooling and config
+    /// (dracut's modules, udev rules, `/etc/dracut.conf.d`) come from there,
+    /// not from whatever machine happens to run the pass.
+    sysroot: PathBuf,
     generator: G,
 }
 
@@ -40,7 +50,13 @@ impl<G: Generator> HostInitrd<G> {
     /// Cache rooted under `state_dir` (usually the same `/var/lib/boot-manager`
     /// the kernel cache uses), driving `generator` with `template`.
     pub fn new(state_dir: impl Into<PathBuf>, template: Vec<String>, generator: G) -> Self {
-        HostInitrd { dir: state_dir.into().join("initrds"), template, generator }
+        HostInitrd { dir: state_dir.into().join("initrds"), template, sysroot: PathBuf::from("/"), generator }
+    }
+
+    /// Substitute `{sysroot}` with `sysroot` instead of `/`.
+    pub fn with_sysroot(mut self, sysroot: impl Into<PathBuf>) -> Self {
+        self.sysroot = sysroot.into();
+        self
     }
 
     /// Borrow the generator -- lets tests inspect recorded invocations.
@@ -51,12 +67,14 @@ impl<G: Generator> HostInitrd<G> {
     fn substitute(&self, kver: &str, modules_dir: &Path, output: &Path) -> Vec<String> {
         let modules = modules_dir.to_string_lossy();
         let out = output.to_string_lossy();
+        let sysroot = self.sysroot.to_string_lossy();
         self.template
             .iter()
             .map(|a| {
                 a.replace("{kver}", kver)
                     .replace("{modules_dir}", &modules)
                     .replace("{output}", &out)
+                    .replace("{sysroot}", &sysroot)
             })
             .collect()
     }
