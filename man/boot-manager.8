@@ -174,6 +174,10 @@ current tip\. Read\-only to \f[CR]boot\-manager\f[R]\.
 The copied\-out image and its mount points \-\- the durable cache that lets a
 kept kernel outlive the \f[I]/usr\f[R] it came from\.
 .TP
+\f[B]\f[BI]/var/lib/boot\-manager/kernels/<kver>/tree/lib/modules/<kver>\f[B]\f[R]
+A symlink to that kernel's module tree, handed to the initrd generator as
+\f[CR]{modules_dir}\f[R]\.
+.TP
 \f[B]\f[BI]/var/lib/boot\-manager/initrds/<kver>/\f[B]\f[R]
 Host\-generated initrds, keyed by an inputs hash\.
 .TP

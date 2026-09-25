@@ -117,8 +117,8 @@ where
             // reads its modules from here, so this must precede it.
             self.cache.materialize(kver)?;
             let vmlinuz = self.cache.vmlinuz(kver)?;
-            let modules_dir = self.cache.modules_dir(kver)?;
-            let initrd = self.initrd.resolve(keep.kernel, &modules_dir)?;
+            let kmoddir = self.cache.kmoddir(kver)?;
+            let initrd = self.initrd.resolve(keep.kernel, &kmoddir)?;
             match &initrd {
                 Some(art) => vlog!("{kver}: initrd {}", art.path.display()),
                 None => vlog!("{kver}: no initrd (tier none)"),

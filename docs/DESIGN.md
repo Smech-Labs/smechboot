@@ -346,6 +346,14 @@ streaming copy and N bounds real disk use. Either way the same X cap applies.
   substitution, so the installed system's first live pass reuses the initrd
   its installer built.
 
+  `{modules_dir}` is `KernelCache::kmoddir`, not the overlay mount point:
+  dracut-ng refuses a `--kmoddir` that does not end in `lib/modules/<kver>`,
+  and dracut-install places each module in the initrd at the part of its
+  source path from the first `/lib/modules/` on, as a string. So the cache
+  keeps `<kver>/tree/lib/modules/<kver>` as a relative symlink to
+  `../../../modules`. A symlink rather than moving the mount point, which
+  would strand the overlays and binds of every running system on upgrade.
+
   Offline never sets a saved default -- the manager only touches it when a
   running kernel is known -- so `loader.conf` keeps `default @saved` and
   systemd-boot falls through to its own ordering. With a single seeded entry

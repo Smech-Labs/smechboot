@@ -111,7 +111,9 @@ loudly rather than silently drop a setting.
     :   The kernel version being generated for.
 
     `{modules_dir}`
-    :   That kernel's materialized module tree, as boot-manager serves it.
+    :   That kernel's materialized module tree, as boot-manager serves it, at a
+        path ending in *lib/modules/\<kver\>* -- the shape dracut's
+        `--kmoddir` insists on.
 
     `{output}`
     :   Where the generated initrd must be written. A template that omits this

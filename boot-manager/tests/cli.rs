@@ -231,12 +231,19 @@ fn offline_host_tier_generates_from_the_extracted_module_tree() {
     std::fs::write(usr.join(format!("{KVER}.meta")), "type = \"stable\"\nrelease = 1\n").unwrap();
     std::os::unix::fs::symlink(format!("{KVER}.erofs"), usr.join("default-stable")).unwrap();
 
-    // Stands in for dracut: records what it was handed and what it found.
+    // Stands in for dracut: applies dracut-ng's own --kmoddir checks (the
+    // basename is the kver, the parent ends in /lib/modules/), then records
+    // what it was handed and what it found.
     let generator = work.path().join("gen.sh");
     std::fs::write(
         &generator,
-        "#!/bin/sh\nset -e\nprintf 'sysroot=%s\\n' \"$1\" > \"$3\"\n\
-         cat \"$2/modules.dep\" >> \"$3\"\n",
+        format!(
+            "#!/bin/sh\nset -e\n\
+             [ \"${{2##*/}}\" = {KVER} ] || {{ echo \"kmoddir basename: $2\" >&2; exit 1; }}\n\
+             case \"${{2%/*}}/\" in */lib/modules/) ;; *) echo \"kmoddir parent: $2\" >&2; exit 1 ;; esac\n\
+             printf 'sysroot=%s\\n' \"$1\" > \"$3\"\n\
+             cat \"$2/modules.dep\" >> \"$3\"\n"
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&generator, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

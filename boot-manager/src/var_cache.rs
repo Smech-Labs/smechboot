@@ -14,6 +14,9 @@
 //! <state>/kernels/<kver>/volatile/     tmpfs holding upper/ and work/ instead, where
 //!                                      <kver>/ is itself on overlayfs (a live root)
 //! <state>/kernels/<kver>/modules/      overlay mount -> bind onto /lib/modules/<kver>
+//! <state>/kernels/<kver>/tree/lib/modules/<kver>
+//!                                      symlink to ../../../modules: the same tree
+//!                                      at a path an initrd generator accepts
 //! ```
 //!
 //! `materialize` mounts the image read-only, then stacks a writable overlay over
@@ -127,6 +130,11 @@ impl<M: Mounter> VarKernelCache<M> {
     fn modules_mnt(&self, kver: &str) -> PathBuf {
         self.kdir(kver).join("modules")
     }
+    /// Relative, so it resolves the same under a compose-time sysroot and on
+    /// the booted system.
+    fn kmoddir_link(&self, kver: &str) -> PathBuf {
+        self.kdir(kver).join("tree/lib/modules").join(kver)
+    }
     /// The base module tree inside the mounted image -- the overlay's lower dir.
     fn lower_modules(&self, kver: &str) -> PathBuf {
         self.image_mnt(kver).join("lib/modules").join(kver)
@@ -221,7 +229,7 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         } else {
             vlog!("materialize {kver}: overlay already at {}", modules_mnt.display());
         }
-        Ok(())
+        link_kmoddir(&self.kmoddir_link(kver))
     }
 
     fn evict(&mut self, kver: &str) -> Result<(), Error> {
@@ -244,6 +252,11 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
     fn modules_dir(&self, kver: &str) -> Result<PathBuf, Error> {
         valid_kver(kver)?;
         Ok(self.modules_mnt(kver))
+    }
+
+    fn kmoddir(&self, kver: &str) -> Result<PathBuf, Error> {
+        valid_kver(kver)?;
+        Ok(self.kmoddir_link(kver))
     }
 }
 
@@ -821,4 +834,26 @@ fn copy_if_absent(src: &Path, dst: &Path) -> Result<(), Error> {
 
 fn valid_kver(kver: &str) -> Result<(), Error> {
     kernel::valid_kver(kver).map_err(Error::Store)
+}
+
+const KMODDIR_TARGET: &str = "../../../modules";
+
+/// Point `link` at the kver's overlay mount point, replacing anything else
+/// there. A symlink rather than a second mount: dracut-install derives each
+/// module's place in the initrd from the path string, not its resolved target.
+fn link_kmoddir(link: &Path) -> Result<(), Error> {
+    if fs::read_link(link).is_ok_and(|t| t == Path::new(KMODDIR_TARGET)) {
+        return Ok(());
+    }
+    if let Some(parent) = link.parent() {
+        mkdir_p(parent)?;
+    }
+    match fs::remove_file(link) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::Store(format!("rm {}: {e}", link.display()))),
+    }
+    vlog!("ln -s {KMODDIR_TARGET} {}", link.display());
+    std::os::unix::fs::symlink(KMODDIR_TARGET, link)
+        .map_err(|e| Error::Store(format!("symlink {}: {e}", link.display())))
 }

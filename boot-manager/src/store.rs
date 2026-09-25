@@ -80,4 +80,12 @@ pub trait KernelCache {
     /// The overlay-merged `/lib/modules/<kver>` mount point, for runtime module
     /// loading and the host-generated `InitrdProvider`. Valid once materialized.
     fn modules_dir(&self, kver: &str) -> Result<PathBuf, Error>;
+
+    /// The same tree, at a path that ends in `lib/modules/<kver>`, for an
+    /// initrd generator's `{modules_dir}`. dracut refuses a `--kmoddir` shaped
+    /// otherwise, and dracut-install places each module in the initrd at the
+    /// part of its source path from `/lib/modules/` on. Valid once materialized.
+    fn kmoddir(&self, kver: &str) -> Result<PathBuf, Error> {
+        self.modules_dir(kver)
+    }
 }

@@ -48,8 +48,9 @@ pub trait InitrdProvider {
     ///
     /// Generating backends build into the `/var` cache on a miss; the method
     /// takes `&mut self` because that write is a mutation. `modules_dir` is the
-    /// kernel's already-materialized `/lib/modules/<kver>` (the cache's overlay
-    /// mount) -- generators read modules from there; tier *none* ignores it.
+    /// kernel's already-materialized module tree, at a path ending in
+    /// `lib/modules/<kver>` ([`crate::store::KernelCache::kmoddir`]) --
+    /// generators read modules from there; tier *none* ignores it.
     fn resolve(
         &mut self,
         kernel: &Kernel,

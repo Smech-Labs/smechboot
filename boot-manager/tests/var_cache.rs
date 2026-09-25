@@ -212,3 +212,26 @@ fn procfs_is_not_an_overlay() {
     use boot_manager::Mounter;
     assert!(boot_manager::SystemMounter::default().upper_supported(Path::new("/proc")).unwrap());
 }
+
+#[test]
+fn materialize_links_kmoddir_to_the_overlay_and_repairs_it() {
+    let state = TempDir::new().unwrap();
+    let usr = TempDir::new().unwrap();
+    let image = usr.path().join("img.erofs");
+    fs::write(&image, b"erofs").unwrap();
+    let mut cache = VarKernelCache::new(state.path(), MemoryMounter::default());
+    cache
+        .import(&Kernel::new("7.1.3-stable", "stable", 1), &KernelArtifacts { image, signature: None, devel: None })
+        .unwrap();
+    cache.materialize("7.1.3-stable").unwrap();
+
+    let kmoddir = cache.kmoddir("7.1.3-stable").unwrap();
+    let modules = cache.modules_dir("7.1.3-stable").unwrap();
+    assert!(kmoddir.ends_with("lib/modules/7.1.3-stable"));
+    assert_eq!(fs::canonicalize(&kmoddir).unwrap(), fs::canonicalize(&modules).unwrap());
+
+    fs::remove_file(&kmoddir).unwrap();
+    std::os::unix::fs::symlink("/nowhere", &kmoddir).unwrap();
+    cache.materialize("7.1.3-stable").unwrap();
+    assert_eq!(fs::canonicalize(&kmoddir).unwrap(), fs::canonicalize(&modules).unwrap(), "a wrong link is replaced");
+}

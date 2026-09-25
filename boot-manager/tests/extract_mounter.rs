@@ -219,3 +219,33 @@ fn with_modules_without_an_extracted_image_is_an_error() {
     let err = m.mount_overlay(&lower, &dir.path().join("u"), &dir.path().join("w"), &dir.path().join("m")).unwrap_err();
     assert!(err.to_string().contains("no image was extracted"), "{err}");
 }
+
+/// dracut refuses a `--kmoddir` whose basename is not the kver or whose parent
+/// is not `.../lib/modules/`, and dracut-install places each module at the
+/// part of its path from the first `/lib/modules/` on -- without resolving
+/// symlinks. So the generator's path must be shaped that way as a string, and
+/// still reach the extracted tree.
+#[test]
+fn kmoddir_is_shaped_for_dracut_and_reaches_the_tree() {
+    if !have_erofs_tools() {
+        eprintln!("skip: erofs-utils not installed");
+        return;
+    }
+    let usr = TempDir::new().unwrap();
+    let state = TempDir::new().unwrap();
+    let image = build_image(usr.path());
+
+    let mut cache = imported_cache(state.path(), image, ExtractMounter::default().with_modules());
+    cache.materialize(KVER).unwrap();
+
+    let kmoddir = cache.kmoddir(KVER).unwrap();
+    assert!(kmoddir.ends_with(format!("lib/modules/{KVER}")), "{}", kmoddir.display());
+    let s = kmoddir.to_string_lossy();
+    let at = s.find("/lib/modules/").unwrap();
+    assert_eq!(&s[at..], format!("/lib/modules/{KVER}"), "an earlier /lib/modules/ would misplace modules");
+    assert_eq!(fs::read(kmoddir.join("modules.dep")).unwrap(), b"# depmod output\n");
+    assert!(
+        fs::read_link(&kmoddir).unwrap().is_relative(),
+        "relative, so it resolves under a sysroot and on the booted system alike"
+    );
+}

@@ -111,7 +111,9 @@ otherwise\. These placeholders are substituted per kernel:
 The kernel version being generated for\.
 .TP
 \f[B]\f[CB]{modules_dir}\f[B]\f[R]
-That kernel's materialized module tree, as boot\-manager serves it\.
+That kernel's materialized module tree, as boot\-manager serves it, at a
+path ending in \f[I]lib/modules/<kver>\f[R] \-\- the shape dracut's
+\f[CR]\-\-kmoddir\f[R] insists on\.
 .TP
 \f[B]\f[CB]{output}\f[B]\f[R]
 Where the generated initrd must be written\. A template that omits this

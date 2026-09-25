@@ -180,6 +180,10 @@ arguments.
 :   The copied-out image and its mount points -- the durable cache that lets a
     kept kernel outlive the */usr* it came from.
 
+*/var/lib/boot-manager/kernels/\<kver\>/tree/lib/modules/\<kver\>*
+:   A symlink to that kernel's module tree, handed to the initrd generator as
+    `{modules_dir}`.
+
 */var/lib/boot-manager/initrds/\<kver\>/*
 :   Host-generated initrds, keyed by an inputs hash.
 
