@@ -117,7 +117,8 @@ cache, off `/proc`, and off `report-booted`'s argv, and every backend turns it
 into a path component, an overlay mount option and BLS entry lines.
 `kernel::valid_kver` is an allowlist: 1 to 255 bytes of `[A-Za-z0-9._+~-]`,
 and not `.` or `..` -- no separator, no `,` or `:` to add overlay options or
-layers, no whitespace or newline to add entry keys. Both listers skip (with a
+layers, no whitespace or newline to add entry keys -- and no `+N` or `+N-M`
+tail, which an entry filename would read as a boot counter. Both listers skip (with a
 warning) a name that fails it, so a bad name never becomes a candidate; the
 cache, the journal, the initrd cache and `UsrKernelSource::artifacts` guard
 with it again on the way in.

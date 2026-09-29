@@ -37,12 +37,25 @@ impl Kernel {
 /// Accept only what a `uname -r` is made of. The kver becomes a path component,
 /// is joined into overlay mount options (where `,` or `:` would add options or
 /// layers) and is written into BLS entry lines (where a newline would add
-/// keys). Every backend that takes an external kver guards with this, wrapping
-/// the message in its own [`crate::Error`] variant.
+/// keys). A tail of `+N` or `+N-M` is refused too: in an entry filename that is
+/// systemd-boot's boot counter, so the loader would count it down and the kver
+/// would read back without it. Every backend that takes an external kver guards
+/// with this, wrapping the message in its own [`crate::Error`] variant.
 pub fn valid_kver(kver: &str) -> Result<(), String> {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._+~-".contains(&b);
     if kver.is_empty() || kver == "." || kver == ".." || kver.len() > 255 || !kver.bytes().all(allowed) {
         return Err(format!("invalid kver: {kver:?}"));
     }
+    if kver.rsplit_once('+').is_some_and(|(_, tail)| looks_like_counter(tail)) {
+        return Err(format!("invalid kver: {kver:?} ends in what reads as a boot counter"));
+    }
     Ok(())
+}
+
+fn looks_like_counter(s: &str) -> bool {
+    let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    match s.split_once('-') {
+        Some((left, done)) => digits(left) && digits(done),
+        None => digits(s),
+    }
 }

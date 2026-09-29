@@ -22,3 +22,15 @@ fn an_overlong_kver_is_rejected() {
     assert!(valid_kver(&"a".repeat(255)).is_ok());
     assert!(valid_kver(&"a".repeat(256)).is_err());
 }
+
+/// Found by the entry-id fuzz harness: `T+9` wrote `tok-T+9.conf`, which
+/// systemd-boot and boot-manager both read as kver `T` with 9 tries left.
+#[test]
+fn a_tail_that_reads_as_a_boot_counter_is_rejected() {
+    for k in ["T+9", "6.18.2+3", "6.18.2+1-2", "x+0-0"] {
+        assert!(valid_kver(k).is_err(), "{k:?}");
+    }
+    for k in ["6.18.2+", "6.18.2+rc1", "6.18.2+1-", "a+-1", "6.18+2.1"] {
+        assert!(valid_kver(k).is_ok(), "{k:?}");
+    }
+}
