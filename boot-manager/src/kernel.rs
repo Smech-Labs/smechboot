@@ -34,12 +34,14 @@ impl Kernel {
     }
 }
 
-/// Reject a kver that would escape a per-kver directory; real kvers never
-/// contain these. Every backend that turns an externally-supplied kver into a
-/// path guards with this, wrapping the message in its own [`crate::Error`]
-/// variant.
+/// Accept only what a `uname -r` is made of. The kver becomes a path component,
+/// is joined into overlay mount options (where `,` or `:` would add options or
+/// layers) and is written into BLS entry lines (where a newline would add
+/// keys). Every backend that takes an external kver guards with this, wrapping
+/// the message in its own [`crate::Error`] variant.
 pub fn valid_kver(kver: &str) -> Result<(), String> {
-    if kver.is_empty() || kver == "." || kver == ".." || kver.contains('/') || kver.contains('\0') {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._+~-".contains(&b);
+    if kver.is_empty() || kver == "." || kver == ".." || kver.len() > 255 || !kver.bytes().all(allowed) {
         return Err(format!("invalid kver: {kver:?}"));
     }
     Ok(())

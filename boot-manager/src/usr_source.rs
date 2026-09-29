@@ -58,7 +58,8 @@ impl KernelSource for UsrKernelSource {
             let Some(kver) = name.to_str().and_then(|n| n.strip_suffix(".meta")) else {
                 continue;
             };
-            if kver.is_empty() {
+            if let Err(e) = kernel::valid_kver(kver) {
+                eprintln!("warning: skipping {}: {e}", entry.path().display());
                 continue;
             }
             // Only kernels importable right now: a `.meta` whose image is absent

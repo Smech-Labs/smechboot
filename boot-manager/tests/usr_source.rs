@@ -138,3 +138,17 @@ fn meta_tolerates_comments_and_extra_keys() {
     assert_eq!(ks[0].ktype, "stable");
     assert_eq!(ks[0].release, 42);
 }
+
+/// A sidecar whose name would inject overlay options or BLS lines is not a
+/// candidate, and does not stop the real kernels from being listed.
+#[test]
+fn a_kver_outside_the_allowlist_is_skipped() {
+    let td = TempDir::new().unwrap();
+    install(td.path(), "7.1.3-stable", "stable", 1);
+    install(td.path(), "6.1,upperdir=x", "stable", 2);
+    install(td.path(), "6.1\noptions init=sh", "stable", 3);
+
+    let ks = UsrKernelSource::new(td.path()).list().unwrap();
+
+    assert_eq!(ks.iter().map(|k| k.kver.as_str()).collect::<Vec<_>>(), ["7.1.3-stable"]);
+}

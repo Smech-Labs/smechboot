@@ -114,15 +114,13 @@ contribution to recovery *is* the fallback entry.
 
 `<kver>` comes off filenames in `/usr/lib/kernels`, off directory names in the
 cache, off `/proc`, and off `report-booted`'s argv, and every backend turns it
-into a path component. `kernel::valid_kver` rejects empty, `.`, `..`, and
-anything containing `/` or NUL; the cache, the journal, the initrd cache and
-`UsrKernelSource::artifacts` each guard with it.
-
-The ESP adapter builds `$BOOT/<token>/<kver>/` and `loader/entries/` paths
-without a guard of its own. It is not reachable with a bad one -- `update`
-resolves `is_booted_ok` for *every* candidate before the keep-set is computed,
-and that call validates -- but the coverage is incidental rather than
-structural, and a future caller that skips the journal would not inherit it.
+into a path component, an overlay mount option and BLS entry lines.
+`kernel::valid_kver` is an allowlist: 1 to 255 bytes of `[A-Za-z0-9._+~-]`,
+and not `.` or `..` -- no separator, no `,` or `:` to add overlay options or
+layers, no whitespace or newline to add entry keys. Both listers skip (with a
+warning) a name that fails it, so a bad name never becomes a candidate; the
+cache, the journal, the initrd cache and `UsrKernelSource::artifacts` guard
+with it again on the way in.
 
 Symlinks are read narrowly: a `default-<type>` tip contributes only its target's
 `file_name` minus `.erofs`, so a link pointing anywhere at all cannot redirect a
@@ -140,10 +138,10 @@ environment whose `PATH` someone else controls. The shipped units set no `PATH`
 of their own and inherit systemd's.
 
 Mount option strings are not escaped: `lowerdir=`/`upperdir=`/`workdir=` are
-joined from paths boot-manager generated under `--state`. Every path it
-generates is comma- and space-free; an operator who points `--state` at a
-directory containing a comma gets a failed mount, not an injected filesystem
-option.
+joined from paths boot-manager generated under `--state`. The components it
+adds, kvers included, are comma- and space-free (guaranteed by
+`kernel::valid_kver`); an operator who points `--state` at a directory
+containing a comma gets a failed mount, not an injected filesystem option.
 
 The units are not sandboxed, and one of them cannot be.
 `boot-manager-modules.service` exists to place a mount in the host's mount

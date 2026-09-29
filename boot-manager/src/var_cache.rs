@@ -174,6 +174,10 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         for entry in fsops::read_dir_or_empty(&self.dir).map_err(Error::Store)? {
             let name = entry.file_name();
             let Some(kver) = name.to_str() else { continue };
+            if let Err(e) = kernel::valid_kver(kver) {
+                eprintln!("warning: skipping {}: {e}", entry.path().display());
+                continue;
+            }
             // A cache entry counts only once its bytes and metadata are both
             // present -- guards against a half-imported or half-reaped dir. The
             // meta read below is the other half of that check.
