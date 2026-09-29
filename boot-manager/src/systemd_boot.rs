@@ -9,7 +9,7 @@
 //! Layout (kernel-install conventions):
 //!
 //! ```text
-//! $BOOT/loader/loader.conf                     default @saved + timeout
+//! $BOOT/loader/loader.conf                     default @saved + timeout; other lines kept
 //! $BOOT/loader/entries/<token>-<kver>.conf     one BLS Type 1 entry per kernel
 //! $BOOT/<token>/<kver>/linux                    vmlinuz copy
 //! $BOOT/<token>/<kver>/initrd                   initrd copy (microcode prepended)
@@ -207,8 +207,18 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
         )
     }
 
-    fn loader_conf_contents(&self) -> String {
-        format!("default @saved\ntimeout {}\n", self.cfg.timeout)
+    /// Our two lines first, then every line of `existing` that is not one of
+    /// them -- an administrator's `editor no` must survive the rewrite.
+    fn loader_conf_contents(&self, existing: &str) -> String {
+        let mut out = format!("default @saved\ntimeout {}\n", self.cfg.timeout);
+        for line in existing.lines() {
+            let key = line.split_whitespace().next();
+            if !matches!(key, Some("default" | "timeout")) {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
     }
 
     /// `loader.conf` depends only on config, so one write per pass covers every
@@ -219,7 +229,13 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
             return Ok(());
         }
         let path = self.cfg.boot_root.join("loader/loader.conf");
-        fsops::write_if_changed(&path, self.loader_conf_contents().as_bytes()).map_err(Error::Esp)?;
+        let existing = match fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(Error::Esp(format!("read {}: {e}", path.display()))),
+        };
+        let contents = self.loader_conf_contents(&existing);
+        fsops::write_if_changed(&path, contents.as_bytes()).map_err(Error::Esp)?;
         self.loader_conf_written = true;
         Ok(())
     }

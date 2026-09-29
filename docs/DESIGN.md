@@ -186,7 +186,9 @@ The saved default is the `LoaderEntryDefault` EFI variable: `bootctl
 set-default` writes it, and so does a user pressing `d` on an entry at the
 menu. Once set it overrides `loader.conf`'s `default @saved`, which only names
 the last-booted entry (`LoaderEntryLastBooted`) for a machine that has no saved
-default. boot-manager owns `loader.conf` as part of the ESP keep-set mirror.
+default. boot-manager owns the `default` and `timeout` lines of `loader.conf`;
+every other line (`editor no`, `console-mode`, ...) is the administrator's and
+is carried over untouched when it rewrites the file.
 
 Menu order comes from two fields, not one. The entry's `sort-key` is the kernel
 *type*, which groups the flavors and is what keeps them out of the filename

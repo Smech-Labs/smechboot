@@ -200,6 +200,7 @@ Out of scope:
 - Anyone who can already write `/usr/lib/kernels`, `/etc/boot-manager.toml` or
   `/var/lib/boot-manager`, or attach the disk. Those are root.
 - Secure Boot, module signing, and sd-boot's editor. boot-manager consumes those
-  policies; it does not set them.
+  policies; it does not set them, and an `editor no` in `loader.conf` survives
+  its rewrites (it owns only the `default` and `timeout` lines).
 - erofs, overlayfs, `mount(8)` and `fsck.erofs` defects -- report those
   upstream.

@@ -68,6 +68,8 @@ loudly rather than silently drop a setting.
 
 `timeout` *integer*
 :   Menu timeout in seconds, written to *\<boot_root\>/loader/loader.conf*.
+    Only the *default* and *timeout* lines of that file are `boot-manager`'s;
+    any other line an administrator adds is kept.
     Default: `5`.
 
 `extra` *integer*

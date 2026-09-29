@@ -656,3 +656,23 @@ fn a_multi_line_cmdline_becomes_one_options_line() {
     assert!(body.ends_with("options    quiet root=UUID=abcd rw\n"), "{body}");
     assert_eq!(body.lines().count(), 6, "{body}");
 }
+
+/// An administrator's loader.conf lines are theirs: only `default` and
+/// `timeout` are rewritten, and `editor no` keeps the cmdline editor off.
+#[test]
+fn loader_conf_keeps_the_administrators_lines() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let conf = boot.path().join("loader/loader.conf");
+    write(&conf, b"# site policy\ndefault other-*\neditor no\ntimeout 30\nconsole-mode max\n");
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&conf).unwrap(),
+        "default @saved\ntimeout 5\n# site policy\neditor no\nconsole-mode max\n"
+    );
+}
