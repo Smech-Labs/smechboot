@@ -13,6 +13,8 @@
 //!   gates demotion of the prior good kernel (see `docs/DESIGN.md` 6.2), then
 //!   let the saved default follow it (6.3).
 
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 use std::process::ExitCode;
 

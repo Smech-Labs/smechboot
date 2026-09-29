@@ -6,6 +6,8 @@
 //! copies the kernels it keeps into its own durable cache and reaps that, never
 //! mutating `/usr`. See `docs/DESIGN.md`.
 
+#![forbid(unsafe_code)]
+
 mod atomic;
 pub mod config;
 pub mod esp;
