@@ -295,3 +295,56 @@ fn offline_host_tier_generates_from_the_extracted_module_tree() {
         "the initrd stays cached for the first live pass to reuse"
     );
 }
+
+/// Offline, /etc/machine-id and /etc/kernel/cmdline are the build host's.
+/// Falling back to them would bake the builder's identity and root= into
+/// somebody else's image, so a config missing either is refused.
+fn offline_without(missing: &str) -> (Output, TempDir) {
+    let state = TempDir::new().unwrap();
+    let usr = TempDir::new().unwrap();
+    let boot = TempDir::new().unwrap();
+    let cfg = state.path().join("boot-manager.toml");
+    let mut text = format!("boot_root = \"{}\"\n", boot.path().display());
+    if missing != "entry_token" {
+        text.push_str("entry_token = \"tok\"\n");
+    }
+    if missing != "cmdline" {
+        text.push_str("cmdline = \"root=LABEL=r ro\"\n");
+    }
+    std::fs::write(&cfg, text).unwrap();
+    let out = run(&[
+        "update",
+        "--offline",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--state",
+        state.path().to_str().unwrap(),
+        "--usr",
+        usr.path().to_str().unwrap(),
+    ]);
+    (out, boot)
+}
+
+#[test]
+fn offline_refuses_the_build_hosts_machine_id() {
+    let (out, boot) = offline_without("entry_token");
+    assert!(!out.status.success());
+    let text = stderr(&out);
+    assert!(text.contains("--offline needs entry_token"), "{text}");
+    assert!(std::fs::read_dir(boot.path()).unwrap().next().is_none(), "the pass started anyway");
+}
+
+#[test]
+fn offline_refuses_the_build_hosts_cmdline() {
+    let (out, boot) = offline_without("cmdline");
+    assert!(!out.status.success());
+    let text = stderr(&out);
+    assert!(text.contains("--offline needs cmdline"), "{text}");
+    assert!(std::fs::read_dir(boot.path()).unwrap().next().is_none(), "the pass started anyway");
+}
+
+#[test]
+fn offline_runs_with_both_named() {
+    let (out, _boot) = offline_without("nothing");
+    assert!(out.status.success(), "{}", stderr(&out));
+}
