@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::esp::EspWriter;
 use crate::initrd::InitrdProvider;
 use crate::journal::BootJournal;
+use crate::kernel::Kernel;
 use crate::policy::{
-    choose_default, compute_keep_set, DefaultChoice, KeepReason, RetentionConfig, SavedDefault,
+    choose_default, choose_trial, compute_keep_set, DefaultChoice, KeepDecision, KeepReason,
+    RetentionConfig, SavedDefault,
 };
 use crate::store::{KernelCache, KernelSource};
 use crate::vlog;
@@ -21,8 +23,21 @@ pub struct UpdateReport {
     /// firmware's variables were out of reach. The menu is still complete; the
     /// loader picks by its own ordering.
     pub default_unsaved: Option<(String, String)>,
+    /// The unproven tip armed to boot once on the next start.
+    pub trial: Option<String>,
+    /// The tip that would have been armed, and why the firmware's variables
+    /// were out of reach.
+    pub trial_unsaved: Option<(String, String)>,
     /// True when the running kernel was unknown, so reaping was skipped.
     pub gc_skipped: bool,
+}
+
+/// Every candidate kernel with its boot marker, the running kver, and which of
+/// the candidates are already cached.
+struct Survey {
+    kernels: Vec<Kernel>,
+    running: Option<String>,
+    cached: BTreeSet<String>,
 }
 
 pub struct Manager<Src, Cache, E, I, J> {
@@ -56,29 +71,7 @@ where
     /// everything outside the keep-set from both the ESP and the cache. `/usr`
     /// is never touched.
     pub fn update(&mut self) -> Result<UpdateReport, Error> {
-        // A kept kernel can live in the cache (durable) or in `/usr` (current),
-        // and the cache alone outlives a `/usr` reaped by an upgrade -- so the
-        // candidate set is the union of both, deduplicated by kver.
-        let mut known: BTreeMap<String, _> =
-            self.cache.list()?.into_iter().map(|k| (k.kver.clone(), k)).collect();
-        let cached: BTreeSet<String> = known.keys().cloned().collect();
-        vlog!("cache: {}", list_or_none(cached.iter().map(String::as_str)));
-        let from_usr = self.source.list()?;
-        vlog!("usr:   {}", list_or_none(from_usr.iter().map(|k| k.kver.as_str())));
-        for k in from_usr {
-            known.entry(k.kver.clone()).or_insert(k);
-        }
-        let mut kernels: Vec<_> = known.into_values().collect();
-        for k in &mut kernels {
-            k.booted_ok = self.journal.is_booted_ok(&k.kver)?;
-        }
-        vlog!(
-            "booted-ok: {}",
-            list_or_none(kernels.iter().filter(|k| k.booted_ok).map(|k| k.kver.as_str()))
-        );
-
-        let running = self.journal.running_kver()?;
-        vlog!("running: {}", running.as_deref().unwrap_or("unknown"));
+        let Survey { kernels, running, cached } = self.survey()?;
         let tips = self.source.tips()?;
         for (ktype, kver) in &tips {
             vlog!("tip: {ktype} -> {kver}");
@@ -127,53 +120,7 @@ where
             report.kept.push(kver.clone());
         }
 
-        // The rule itself lives in policy; this only reads the saved pick and
-        // applies the answer. Skipped entirely when the running kernel is not a
-        // candidate -- which is also what keeps a compose-time pass from ever
-        // touching the build host's firmware.
-        let running_ktype = decision
-            .keep
-            .iter()
-            .find(|kp| kp.reasons.contains(&KeepReason::Running))
-            .map(|kp| kp.kernel.ktype.clone());
-        if let Some(t) = running_ktype {
-            let saved = self.esp.default_entry()?;
-            let seeded = self.journal.seeded_default()?;
-            let state = SavedDefault {
-                current: saved.as_deref(),
-                seeded: seeded.as_deref(),
-                counted: self.esp.counts_boots(),
-            };
-            match choose_default(&decision, Some(&t), state) {
-                DefaultChoice::Keep(d) => {
-                    vlog!("default: keeping the saved pick {d}");
-                    report.default = Some(d.to_string());
-                }
-                DefaultChoice::Seed(k, reason) => {
-                    vlog!(
-                        "default: {reason}{}; seeding the {t} tip {}",
-                        saved.as_deref().map(|d| format!(" (was {d})")).unwrap_or_default(),
-                        k.kver
-                    );
-                    match self.esp.set_default(k) {
-                        Ok(()) => {
-                            // Only a write that landed is ours to move next
-                            // time; a failed one leaves the old record standing.
-                            self.journal.record_seeded_default(&k.kver)?;
-                            report.default = Some(k.kver.clone());
-                        }
-                        Err(Error::EfiVarsUnavailable(why)) => {
-                            vlog!("default: not saved, {why}");
-                            report.default_unsaved = Some((k.kver.clone(), why));
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                DefaultChoice::Leave => {
-                    vlog!("default: no kept {t} tip to seed from; leaving it alone");
-                }
-            }
-        }
+        self.apply_default(&decision, &mut report, true)?;
 
         if running.is_none() {
             vlog!("running kernel unknown: skipping the reap entirely");
@@ -189,6 +136,116 @@ where
         }
 
         Ok(report)
+    }
+
+    /// Reconsider the saved default alone: no copies, no reap, no one-shot.
+    /// Run after a boot is marked good, since `update` runs only when a kernel
+    /// is installed and would otherwise leave a tip that just proved itself
+    /// off the default until the next install.
+    pub fn settle_default(&mut self) -> Result<UpdateReport, Error> {
+        let Survey { kernels, running, .. } = self.survey()?;
+        let tips = self.source.tips()?;
+        let decision = compute_keep_set(&kernels, running.as_deref(), &tips, &self.cfg);
+        let mut report = UpdateReport::default();
+        self.apply_default(&decision, &mut report, false)?;
+        Ok(report)
+    }
+
+    fn survey(&self) -> Result<Survey, Error> {
+        // A kept kernel can live in the cache (durable) or in `/usr` (current),
+        // and the cache alone outlives a `/usr` reaped by an upgrade -- so the
+        // candidate set is the union of both, deduplicated by kver.
+        let mut known: BTreeMap<String, _> =
+            self.cache.list()?.into_iter().map(|k| (k.kver.clone(), k)).collect();
+        let cached: BTreeSet<String> = known.keys().cloned().collect();
+        vlog!("cache: {}", list_or_none(cached.iter().map(String::as_str)));
+        let from_usr = self.source.list()?;
+        vlog!("usr:   {}", list_or_none(from_usr.iter().map(|k| k.kver.as_str())));
+        for k in from_usr {
+            known.entry(k.kver.clone()).or_insert(k);
+        }
+        let mut kernels: Vec<_> = known.into_values().collect();
+        for k in &mut kernels {
+            k.booted_ok = self.journal.is_booted_ok(&k.kver)?;
+        }
+        vlog!(
+            "booted-ok: {}",
+            list_or_none(kernels.iter().filter(|k| k.booted_ok).map(|k| k.kver.as_str()))
+        );
+        let running = self.journal.running_kver()?;
+        vlog!("running: {}", running.as_deref().unwrap_or("unknown"));
+        Ok(Survey { kernels, running, cached })
+    }
+
+    /// The rule itself lives in policy; this only reads the saved pick and
+    /// applies the answer. Skipped entirely when the running kernel is not a
+    /// candidate -- which is also what keeps a compose-time pass from ever
+    /// touching the build host's firmware.
+    fn apply_default(
+        &mut self,
+        decision: &KeepDecision<'_>,
+        report: &mut UpdateReport,
+        arm_trial: bool,
+    ) -> Result<(), Error> {
+        let Some(t) = decision
+            .keep
+            .iter()
+            .find(|kp| kp.reasons.contains(&KeepReason::Running))
+            .map(|kp| kp.kernel.ktype.clone())
+        else {
+            return Ok(());
+        };
+        let saved = self.esp.default_entry()?;
+        let seeded = self.journal.seeded_default()?;
+        let state = SavedDefault { current: saved.as_deref(), seeded: seeded.as_deref() };
+        let choice = choose_default(decision, Some(&t), state);
+        match &choice {
+            DefaultChoice::Keep(d) => {
+                vlog!("default: keeping the saved pick {d}");
+                report.default = Some(d.to_string());
+            }
+            DefaultChoice::Seed(k, reason) => {
+                vlog!(
+                    "default: {reason}{}; seeding {}",
+                    saved.as_deref().map(|d| format!(" (was {d})")).unwrap_or_default(),
+                    k.kver
+                );
+                match self.esp.set_default(k) {
+                    Ok(()) => {
+                        // Only a write that landed is ours to move next
+                        // time; a failed one leaves the old record standing.
+                        self.journal.record_seeded_default(&k.kver)?;
+                        report.default = Some(k.kver.clone());
+                    }
+                    Err(Error::EfiVarsUnavailable(why)) => {
+                        vlog!("default: not saved, {why}");
+                        report.default_unsaved = Some((k.kver.clone(), why));
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            DefaultChoice::Leave => {
+                vlog!("default: no kept {t} tip to seed from; leaving it alone");
+            }
+        }
+
+        if !arm_trial {
+            return Ok(());
+        }
+        let Some(tip) = choose_trial(decision, Some(&t), state, &choice) else {
+            return Ok(());
+        };
+        vlog!("trial: {} has yet to boot; arming it for the next start", tip.kver);
+        match self.esp.arm_trial(tip) {
+            Ok(true) => report.trial = Some(tip.kver.clone()),
+            Ok(false) => {}
+            Err(Error::EfiVarsUnavailable(why)) => {
+                vlog!("trial: not armed, {why}");
+                report.trial_unsaved = Some((tip.kver.clone(), why));
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(())
     }
 }
 

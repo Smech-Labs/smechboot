@@ -10,7 +10,8 @@
 //!   `update` makes live in the kernel's mount table, so a reboot drops them.
 //! - `report-booted` -- invoked once per boot from the boot-assessment unit
 //!   (after `boot-complete.target`) to mark the running kernel known-good, which
-//!   gates demotion of the prior good kernel (see `docs/DESIGN.md` 6.2).
+//!   gates demotion of the prior good kernel (see `docs/DESIGN.md` 6.2), then
+//!   let the saved default follow it (6.3).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -91,8 +92,11 @@ usage:
       Serve the running kernel's modules from the cache at
       <dir>/<kver> (default {MODULES_ROOT}). Idempotent.
 
-  boot-manager report-booted [<kver>] [--state <dir>]
-      Mark a kernel (default: the running one) as successfully booted.
+  boot-manager report-booted [<kver>] [--config <path>] [--state <dir>]
+                             [--usr <dir>]
+      Mark a kernel (default: the running one) as successfully booted,
+      then move the saved default onto it if it is the newest proven
+      kernel and the default is boot-manager's own.
 
   boot-manager --version
       Print the version and exit.
@@ -197,7 +201,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     vlog!("state: {state}");
     vlog!("usr:   {usr}");
 
-    let cfg = load_config(config.as_deref())?;
+    let cfg = load_config("update", config.as_deref())?;
     vlog!("boot_root: {}", cfg.boot_root.display());
     vlog!("timeout: {}s, extra: {}", cfg.timeout, cfg.extra);
     vlog!("initrd tier: {}", cfg.initrd.tier);
@@ -220,10 +224,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
         )
     } else {
         (
-            cfg.entry_token
-                .clone()
-                .or_else(|| read_trim("/etc/machine-id"))
-                .ok_or("no entry_token in config and /etc/machine-id is missing or empty")?,
+            live_entry_token(&cfg)?,
             cfg.cmdline
                 .clone()
                 .or_else(|| read_trim("/etc/kernel/cmdline"))
@@ -243,16 +244,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     let cache = VarKernelCache::new(state.clone(), mounter);
     // EfiVarEntryDefault is constructed but never reached offline: the manager
     // only touches the saved default when a running kernel is known.
-    let esp = SystemdBootEsp::new(
-        SystemdBootConfig {
-            boot_root: cfg.boot_root.clone(),
-            entry_token,
-            cmdline,
-            timeout: cfg.timeout,
-            tries: cfg.tries,
-        },
-        EfiVarEntryDefault::default(),
-    );
+    let esp = systemd_boot_esp(&cfg, entry_token, cmdline);
     let initrd = build_initrd(&cfg, &state, sysroot.as_deref(), offline)?;
     let journal = VarJournal::new(state.clone());
     // No running kernel at build time -- ensure the keep-set, never reap.
@@ -303,7 +295,33 @@ fn build_initrd(
     }
 }
 
-fn load_config(named: Option<&str>) -> Result<Config, String> {
+/// A live system's entry token, falling back to the kernel-install location
+/// when the config omits it.
+fn live_entry_token(cfg: &Config) -> Result<String, String> {
+    cfg.entry_token
+        .clone()
+        .or_else(|| read_trim("/etc/machine-id"))
+        .ok_or_else(|| "no entry_token in config and /etc/machine-id is missing or empty".to_string())
+}
+
+fn systemd_boot_esp(
+    cfg: &Config,
+    entry_token: String,
+    cmdline: String,
+) -> SystemdBootEsp<EfiVarEntryDefault> {
+    SystemdBootEsp::new(
+        SystemdBootConfig {
+            boot_root: cfg.boot_root.clone(),
+            entry_token,
+            cmdline,
+            timeout: cfg.timeout,
+            tries: cfg.tries,
+        },
+        EfiVarEntryDefault::default(),
+    )
+}
+
+fn load_config(cmd: &str, named: Option<&str>) -> Result<Config, String> {
     let explicit = named.is_some();
     let path = named.unwrap_or(DEFAULT_CONFIG);
     match std::fs::read_to_string(path) {
@@ -314,7 +332,7 @@ fn load_config(named: Option<&str>) -> Result<Config, String> {
         // A missing default config is fine (all-defaults); a missing *named* one
         // is a mistake worth stopping for.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => {
-            eprintln!("update: {path} not found; using defaults");
+            eprintln!("{cmd}: {path} not found; using defaults");
             Ok(Config::default())
         }
         Err(e) => Err(format!("read {path}: {e}")),
@@ -332,6 +350,12 @@ fn print_report(report: &UpdateReport) {
     }
     if let Some((kver, why)) = &report.default_unsaved {
         println!("default: {kver} not saved ({why}); the loader orders the entries itself");
+    }
+    if let Some(kver) = &report.trial {
+        println!("trial:   {kver} boots once on the next start");
+    }
+    if let Some((kver, why)) = &report.trial_unsaved {
+        println!("trial:   {kver} not armed ({why})");
     }
 }
 
@@ -355,26 +379,58 @@ fn report_booted(args: &[String]) -> ExitCode {
 fn run_report_booted(args: &[String]) -> Result<String, String> {
     let mut kver: Option<String> = None;
     let mut state = DEFAULT_STATE.to_string();
+    let mut config: Option<String> = None;
+    let mut usr = UsrKernelSource::DEFAULT_DIR.to_string();
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--state" => state = next_value(&mut it, "--state")?,
+            "--config" => config = Some(next_value(&mut it, "--config")?),
+            "--usr" => usr = next_value(&mut it, "--usr")?,
             s if s.starts_with('-') => return Err(format!("unknown flag {s:?}")),
             s => kver = Some(s.to_string()),
         }
     }
 
-    let mut journal = VarJournal::new(state);
-    let kver = match kver {
+    let mut journal = VarJournal::new(state.clone());
+    let running = journal.running_kver().map_err(|e| e.to_string())?;
+    let kver = match kver.or_else(|| running.clone()) {
         Some(k) => k,
-        None => journal
-            .running_kver()
-            .map_err(|e| e.to_string())?
-            .ok_or("running kernel unknown; pass <kver> explicitly")?,
+        None => return Err("running kernel unknown; pass <kver> explicitly".to_string()),
     };
 
     vlog!("boot-manager {VERSION}");
+    // The marker first and on its own: it is what retention depends on, and a
+    // default that cannot be moved must not cost the kernel its good standing.
     journal.report_booted(&kver).map_err(|e| e.to_string())?;
-    Ok(format!("marked {kver} booted-ok"))
+    let marked = format!("marked {kver} booted-ok");
+    // Marking some other kver by hand is a repair of the record, not a boot, and
+    // has no business moving the firmware's default.
+    if running.as_deref() != Some(kver.as_str()) {
+        return Ok(marked);
+    }
+
+    let settled = (|| {
+        let cfg = load_config("report-booted", config.as_deref())?;
+        // No entry is written here, so the cmdline is never read.
+        let esp = systemd_boot_esp(&cfg, live_entry_token(&cfg)?, String::new());
+        let mut mgr = Manager::new(
+            UsrKernelSource::new(&usr),
+            VarKernelCache::new(state.clone(), MounterBackend::live(cfg.initrd.tier)),
+            esp,
+            NoInitrd,
+            VarJournal::new(state.clone()),
+            RetentionConfig { extra: cfg.extra },
+        );
+        mgr.settle_default().map_err(|e| e.to_string())
+    })();
+    match settled {
+        Ok(r) => Ok(match (r.default, r.default_unsaved) {
+            (_, Some((k, why))) => format!("{marked}; default {k} not saved ({why})"),
+            (Some(d), None) => format!("{marked}; default {d}"),
+            (None, None) => marked,
+        }),
+        Err(e) => Err(format!("{marked}, but the default was not updated: {e}")),
+    }
 }

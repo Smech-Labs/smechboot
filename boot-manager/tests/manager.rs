@@ -81,26 +81,25 @@ impl KernelCache for FakeCache {
 
 /// Records shared with the test so it can inspect the ESP after the `Manager`
 /// has taken ownership of the writer.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct FakeEsp {
     /// kver -> initrd key that was placed for it.
     placed: Rc<RefCell<BTreeMap<String, String>>>,
     default: Rc<RefCell<Option<String>>>,
-    /// Make `set_default` fail: "efivars" as unreachable EFI variables, anything
-    /// else as an ordinary ESP error.
+    oneshot: Rc<RefCell<Option<String>>>,
+    /// Make `set_default` and `arm_trial` fail: "efivars" as unreachable EFI
+    /// variables, anything else as an ordinary ESP error.
     refuse_default: Option<&'static str>,
-    /// Whether this loader counts boot attempts (systemd-boot with `tries > 0`).
-    counted: bool,
+    /// Every boot-counting try is spent, so `arm_trial` declines.
+    spent: bool,
 }
 
-/// Defaults model systemd-boot as deployed: boot counting on.
-impl Default for FakeEsp {
-    fn default() -> Self {
-        FakeEsp {
-            placed: Rc::default(),
-            default: Rc::default(),
-            refuse_default: None,
-            counted: true,
+impl FakeEsp {
+    fn refusal(&self, verb: &str) -> Result<(), Error> {
+        match self.refuse_default {
+            Some("efivars") => Err(Error::EfiVarsUnavailable("efivarfs is not mounted".into())),
+            Some(other) => Err(Error::Esp(format!("bootctl {verb} failed ({other})"))),
+            None => Ok(()),
         }
     }
 }
@@ -125,16 +124,17 @@ impl EspWriter for FakeEsp {
         Ok(self.default.borrow().clone())
     }
     fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error> {
-        match self.refuse_default {
-            Some("efivars") => return Err(Error::EfiVarsUnavailable("efivarfs is not mounted".into())),
-            Some(other) => return Err(Error::Esp(format!("bootctl set-default failed ({other})"))),
-            None => {}
-        }
+        self.refusal("set-default")?;
         *self.default.borrow_mut() = Some(kernel.kver.clone());
         Ok(())
     }
-    fn counts_boots(&self) -> bool {
-        self.counted
+    fn arm_trial(&mut self, kernel: &Kernel) -> Result<bool, Error> {
+        if self.spent {
+            return Ok(false);
+        }
+        self.refusal("set-oneshot")?;
+        *self.oneshot.borrow_mut() = Some(kernel.kver.clone());
+        Ok(true)
     }
 }
 
@@ -536,4 +536,217 @@ fn any_other_failure_to_save_the_default_still_fails_the_pass() {
 
     let err = mgr.update().unwrap_err();
     assert!(matches!(err, Error::Esp(_)), "{err}");
+}
+
+/// The blocker this rule exists for: systemd-boot boots a saved default even
+/// once its boot counter is spent, so an unproven tip must not become it. The
+/// default stays on the kernel that booted and the tip gets one try instead.
+#[test]
+fn an_unbooted_tip_is_tried_once_and_the_default_stays_on_the_last_good() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.1-stable".to_string()].into(),
+        seeded: Rc::new(RefCell::new(Some("6.18.1-stable".to_string()))),
+    };
+    let seeded = journal.seeded.clone();
+    let esp = FakeEsp::default();
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.default.as_deref(), Some("6.18.1-stable"));
+    assert_eq!(esp.default.borrow().as_deref(), Some("6.18.1-stable"));
+    assert_eq!(seeded.borrow().as_deref(), Some("6.18.1-stable"));
+    assert_eq!(report.trial.as_deref(), Some("6.18.2-stable"));
+    assert_eq!(esp.oneshot.borrow().as_deref(), Some("6.18.2-stable"));
+}
+
+/// First boot of a fresh install: nothing saved yet, one older kernel proven.
+/// The seed goes to the proven one and the tip is tried on top.
+#[test]
+fn an_unset_default_seeds_the_last_good_and_tries_the_tip() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let esp = FakeEsp::default();
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(esp.default.borrow().as_deref(), Some("6.18.1-stable"));
+    assert_eq!(esp.oneshot.borrow().as_deref(), Some("6.18.2-stable"));
+    assert_eq!(report.trial.as_deref(), Some("6.18.2-stable"));
+}
+
+#[test]
+fn a_tip_with_no_tries_left_is_not_armed_again() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let esp = FakeEsp { spent: true, ..FakeEsp::default() };
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.trial, None);
+    assert_eq!(*esp.oneshot.borrow(), None);
+    assert_eq!(esp.default.borrow().as_deref(), Some("6.18.1-stable"));
+}
+
+/// A user's pin says which kernel to boot; a one-shot would override it.
+#[test]
+fn a_user_pin_suppresses_the_trial() {
+    let journal = FakeJournal {
+        running: Some("6.18.0-stable".to_string()),
+        good: ["6.18.1-stable".to_string(), "6.18.0-stable".to_string()].into(),
+        seeded: Rc::new(RefCell::new(Some("6.18.1-stable".to_string()))),
+    };
+    let esp = FakeEsp::default();
+    *esp.default.borrow_mut() = Some("6.18.0-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.default.as_deref(), Some("6.18.0-stable"));
+    assert_eq!(report.trial, None);
+    assert_eq!(*esp.oneshot.borrow(), None);
+}
+
+/// Unreachable firmware variables cost the trial, not the pass.
+#[test]
+fn unreachable_efi_variables_leave_the_trial_unarmed_but_finish_the_pass() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let esp = FakeEsp { refuse_default: Some("efivars"), ..FakeEsp::default() };
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.trial, None);
+    let (kver, why) = report.trial_unsaved.expect("the unarmed tip is reported");
+    assert_eq!(kver, "6.18.2-stable");
+    assert!(why.contains("not mounted"), "{why}");
+    assert_eq!(report.reaped, vec!["6.18.0-stable".to_string()]);
+}
+
+#[test]
+fn any_other_failure_to_arm_the_trial_fails_the_pass() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let esp = FakeEsp { refuse_default: Some("exit status: 1"), ..FakeEsp::default() };
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp,
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+
+    let err = mgr.update().unwrap_err();
+    assert!(matches!(err, Error::Esp(_)), "{err}");
+}
+
+/// After the trial boot is marked good, `report-booted` moves the default onto
+/// it -- without it the next reboot would return to the old kernel until some
+/// later kernel install ran `update`.
+#[test]
+fn settle_default_advances_onto_a_tip_that_just_booted() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+        seeded: Rc::new(RefCell::new(Some("6.18.1-stable".to_string()))),
+    };
+    let seeded = journal.seeded.clone();
+    let cache = FakeCache::default();
+    let esp = FakeEsp::default();
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        cache.clone(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    let report = mgr.settle_default().unwrap();
+
+    assert_eq!(report.default.as_deref(), Some("6.18.2-stable"));
+    assert_eq!(esp.default.borrow().as_deref(), Some("6.18.2-stable"));
+    assert_eq!(seeded.borrow().as_deref(), Some("6.18.2-stable"));
+    // Only the default moved: nothing copied, placed, or reaped.
+    assert!(cache.imported.borrow().is_empty());
+    assert!(cache.evicted.borrow().is_empty());
+    assert!(esp.placed.borrow().is_empty());
+    assert!(report.reaped.is_empty());
+}
+
+/// At boot the old kernel came back after a failed trial. Re-arming here would
+/// retry the tip on every start; only `update` arms.
+#[test]
+fn settle_default_never_arms_a_trial() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let esp = FakeEsp::default();
+    *esp.default.borrow_mut() = Some("6.18.1-stable".to_string());
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.settle_default().unwrap();
+
+    assert_eq!(report.default.as_deref(), Some("6.18.1-stable"));
+    assert_eq!(report.trial, None);
+    assert_eq!(*esp.oneshot.borrow(), None);
 }

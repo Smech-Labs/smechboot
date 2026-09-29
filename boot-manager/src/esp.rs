@@ -30,19 +30,19 @@ pub trait EspWriter {
     fn remove(&mut self, kernel: &Kernel) -> Result<(), Error>;
 
     /// The kver of the current saved default entry (systemd-boot
-    /// `default @saved` / `LoaderEntryDefault`), or None if unset. Lets the
-    /// manager honor a user's interactive menu pick instead of overwriting it.
+    /// `LoaderEntryDefault`), or None if unset. Lets the manager honor a
+    /// user's menu pick instead of overwriting it.
     fn default_entry(&self) -> Result<Option<String>, Error>;
 
-    /// Set the saved default boot entry. Under `default @saved` this seeds the
-    /// value systemd-boot remembers; a later interactive pick overwrites it.
+    /// Set the saved default boot entry. A later `d` at the menu overwrites it.
     /// The manager calls this to seed an unset default, repair a dangling one,
-    /// or move its own earlier seed onto a newer tip -- never to clobber a pick
-    /// a user made.
+    /// or move its own earlier seed onto a newer proven kernel -- never to
+    /// clobber a pick a user made.
     fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error>;
 
-    /// Whether this loader counts boot attempts and demotes a default that
-    /// fails to come up. False means a bad default has no automatic fallback,
-    /// so the manager will not advance one onto a kernel that has yet to boot.
-    fn counts_boots(&self) -> bool;
+    /// Boot this kernel once, on the next start only (systemd-boot
+    /// `LoaderEntryOneShot`), so an unproven kernel is tried without becoming
+    /// the default. Returns false, arming nothing, when the loader has already
+    /// spent every boot-counting try on it.
+    fn arm_trial(&mut self, kernel: &Kernel) -> Result<bool, Error>;
 }

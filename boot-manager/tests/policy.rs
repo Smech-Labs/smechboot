@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use boot_manager::kernel::Kernel;
 use boot_manager::policy::{
-    choose_default, compute_keep_set, DefaultChoice, KeepDecision, KeepReason, RetentionConfig,
-    SavedDefault, SeedReason,
+    choose_default, choose_trial, compute_keep_set, DefaultChoice, KeepDecision, KeepReason,
+    RetentionConfig, SavedDefault, SeedReason,
 };
 
 fn tips(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -100,11 +100,16 @@ fn stable_pair() -> Vec<Kernel> {
     ]
 }
 
-
-/// A saved default under a loader that counts boot attempts -- systemd-boot as
-/// boot-manager configures it, and so the default for most of these.
 fn saved<'a>(current: Option<&'a str>, seeded: Option<&'a str>) -> SavedDefault<'a> {
-    SavedDefault { current, seeded, counted: true }
+    SavedDefault { current, seeded }
+}
+
+/// The upgrade just installed 6.18.2; only 6.18.1 has booted.
+fn untried_tip() -> Vec<Kernel> {
+    vec![
+        Kernel::new("6.18.2-stable", "stable", 2),
+        Kernel::new("6.18.1-stable", "stable", 1).booted(true),
+    ]
 }
 
 fn seeded_kver(choice: DefaultChoice<'_>, want: SeedReason) -> String {
@@ -118,8 +123,7 @@ fn seeded_kver(choice: DefaultChoice<'_>, want: SeedReason) -> String {
 }
 
 /// A pick whose kver is not the one we recorded came from a human at the menu.
-/// It stands even though the tip has moved past it -- that is the whole point
-/// of `default @saved`.
+/// It stands even though the tip has moved past it.
 #[test]
 fn a_deliberate_user_pick_is_never_moved() {
     let kernels = stable_pair();
@@ -201,38 +205,92 @@ fn the_seed_follows_the_running_type_not_the_other_flavors_tip() {
     assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-debug");
 }
 
-/// Without boot counting nothing demotes a default that fails to come up, so an
-/// unproven tip is not worth the risk -- the GRUB case (`tries = 0`).
+/// systemd-boot boots a saved default even after its boot counter is spent,
+/// so the default never advances onto a kernel that has yet to boot.
 #[test]
-fn an_uncounted_loader_does_not_advance_onto_an_unbooted_tip() {
-    let kernels = vec![
-        Kernel::new("6.18.2-stable", "stable", 2), // the new tip, never booted
-        Kernel::new("6.18.1-stable", "stable", 1).booted(true),
-    ];
+fn our_seed_does_not_advance_onto_an_unbooted_tip() {
+    let kernels = untried_tip();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.1-stable"), &t);
-    let state = SavedDefault {
-        current: Some("6.18.1-stable"),
-        seeded: Some("6.18.1-stable"),
-        counted: false,
-    };
-    assert_eq!(choose_default(&d, Some("stable"), state), DefaultChoice::Keep("6.18.1-stable"));
+    assert_eq!(
+        choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), Some("6.18.1-stable"))),
+        DefaultChoice::Keep("6.18.1-stable")
+    );
 }
 
-/// ...but once that tip has booted under its own steam, it has proven itself
-/// and the default follows -- so an uncounted loader still advances, just later.
+/// ...and once the tip has booted, it has proven itself and the default follows.
 #[test]
-fn an_uncounted_loader_advances_once_the_tip_has_booted() {
-    let kernels = stable_pair(); // both booted
+fn our_seed_advances_once_the_tip_has_booted() {
+    let kernels = stable_pair();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.2-stable"), &t);
+    let choice = choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), Some("6.18.1-stable")));
+    assert_eq!(seeded_kver(choice, SeedReason::TipMoved), "6.18.2-stable");
+}
+
+/// An install upgraded from a version that did advance early is left with our
+/// own seed on an unproven kernel. It moves back to the one that booted.
+#[test]
+fn our_seed_on_an_unproven_kernel_moves_back_to_the_last_good() {
+    let kernels = untried_tip();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.1-stable"), &t);
-    let state = SavedDefault {
-        current: Some("6.18.1-stable"),
-        seeded: Some("6.18.1-stable"),
-        counted: false,
-    };
-    let choice = choose_default(&d, Some("stable"), state);
-    assert_eq!(seeded_kver(choice, SeedReason::TipMoved), "6.18.2-stable");
+    let choice = choose_default(&d, Some("stable"), saved(Some("6.18.2-stable"), Some("6.18.2-stable")));
+    assert_eq!(seeded_kver(choice, SeedReason::LastGood), "6.18.1-stable");
+}
+
+/// A human who pinned the unproven kernel asked for it.
+#[test]
+fn a_user_pin_on_an_unproven_kernel_stands() {
+    let kernels = untried_tip();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    assert_eq!(
+        choose_default(&d, Some("stable"), saved(Some("6.18.2-stable"), Some("6.18.1-stable"))),
+        DefaultChoice::Keep("6.18.2-stable")
+    );
+}
+
+#[test]
+fn an_unset_default_with_an_unbooted_tip_seeds_the_last_good() {
+    let kernels = untried_tip();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    let choice = choose_default(&d, Some("stable"), saved(None, None));
+    assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.1-stable");
+}
+
+#[test]
+fn a_dangling_pick_with_an_unbooted_tip_is_repaired_to_the_last_good() {
+    let kernels = untried_tip();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    let choice = choose_default(&d, Some("stable"), saved(Some("6.17.0-stable"), None));
+    assert_eq!(seeded_kver(choice, SeedReason::Reaped), "6.18.1-stable");
+}
+
+/// Nothing of this type has ever booted -- a fresh image -- so the unproven tip
+/// is the only thing to name.
+#[test]
+fn with_nothing_booted_an_unset_default_falls_back_to_the_tip() {
+    let kernels = vec![Kernel::new("6.18.2-stable", "stable", 2)];
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.2-stable"), &t);
+    let choice = choose_default(&d, Some("stable"), saved(None, None));
+    assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-stable");
+}
+
+/// The last good of *another* flavor is no fallback for this one.
+#[test]
+fn the_last_good_is_drawn_from_the_running_type_only() {
+    let kernels = vec![
+        Kernel::new("6.18.2-stable", "stable", 2),
+        Kernel::new("6.18.2-debug", "mainline-debug", 2).booted(true),
+    ];
+    let t = tips(&[("stable", "6.18.2-stable"), ("mainline-debug", "6.18.2-debug")]);
+    let d = decide(&kernels, Some("6.18.2-stable"), &t);
+    let choice = choose_default(&d, Some("stable"), saved(None, None));
+    assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-stable");
 }
 
 /// A compose-time pass has no running kernel, and the build host's saved
@@ -259,4 +317,84 @@ fn no_kept_tip_for_the_running_type_leaves_the_default_alone() {
         choose_default(&d, Some("stable"), saved(Some("6.17.0-stable"), None)),
         DefaultChoice::Leave
     );
+}
+
+/// No tip for the running type, but the saved pick is still kept: it stands.
+#[test]
+fn no_kept_tip_keeps_a_still_kept_saved_pick() {
+    let kernels = stable_pair();
+    let d = decide(&kernels, Some("6.18.2-stable"), &tips(&[]));
+    assert_eq!(
+        choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), None)),
+        DefaultChoice::Keep("6.18.1-stable")
+    );
+}
+
+fn trial<'a>(d: &KeepDecision<'a>, s: SavedDefault<'_>) -> Option<String> {
+    let choice = choose_default(d, Some("stable"), s);
+    choose_trial(d, Some("stable"), s, &choice).map(|k| k.kver.clone())
+}
+
+#[test]
+fn an_unbooted_tip_is_tried_while_our_default_stays_put() {
+    let kernels = untried_tip();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    let s = saved(Some("6.18.1-stable"), Some("6.18.1-stable"));
+    assert_eq!(trial(&d, s).as_deref(), Some("6.18.2-stable"));
+    // An unrecorded default reads as ours, so it is tried the same way.
+    assert_eq!(trial(&d, saved(Some("6.18.1-stable"), None)).as_deref(), Some("6.18.2-stable"));
+}
+
+#[test]
+fn a_seeded_last_good_still_tries_the_tip() {
+    let kernels = untried_tip();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    assert_eq!(trial(&d, saved(None, None)).as_deref(), Some("6.18.2-stable"));
+}
+
+#[test]
+fn a_booted_tip_needs_no_trial() {
+    let kernels = stable_pair();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    assert_eq!(trial(&d, saved(Some("6.18.1-stable"), Some("6.18.1-stable"))), None);
+}
+
+#[test]
+fn a_user_pin_is_not_overridden_by_a_trial() {
+    let kernels = untried_tip();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    assert_eq!(trial(&d, saved(Some("6.18.1-stable"), Some("6.18.0-stable"))), None);
+}
+
+/// Mid-trial: the tip is running, not yet marked good. Arming it again would
+/// spend another try for nothing.
+#[test]
+fn a_running_tip_is_not_armed_again() {
+    let kernels = untried_tip();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.2-stable"), &t);
+    assert_eq!(trial(&d, saved(Some("6.18.1-stable"), Some("6.18.1-stable"))), None);
+}
+
+/// With nothing proven the tip already is the default; a one-shot adds nothing.
+#[test]
+fn a_tip_that_is_already_the_default_is_not_tried() {
+    let kernels = vec![Kernel::new("6.18.2-stable", "stable", 2), Kernel::new("6.18.1-stable", "stable", 1)];
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    assert_eq!(trial(&d, saved(None, None)), None);
+}
+
+#[test]
+fn an_unknown_running_kernel_tries_nothing() {
+    let kernels = untried_tip();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, None, &t);
+    let s = saved(Some("6.18.1-stable"), None);
+    let choice = choose_default(&d, None, s);
+    assert_eq!(choose_trial(&d, None, s, &choice), None);
 }

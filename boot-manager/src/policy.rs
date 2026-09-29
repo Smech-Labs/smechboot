@@ -135,15 +135,18 @@ pub enum DefaultChoice<'a> {
 }
 
 /// Why [`DefaultChoice::Seed`] was chosen -- reported so a pass can say which
-/// of the three it did rather than leaving the operator to infer it.
+/// it did rather than leaving the operator to infer it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeedReason {
     /// Nothing was saved yet.
     Unset,
     /// The saved pick is no longer in the keep-set.
     Reaped,
-    /// The saved pick is still ours, and the tip has moved past it.
+    /// The saved pick is still ours, and the tip has booted past it.
     TipMoved,
+    /// The saved pick is still ours but names another kernel than the newest
+    /// that has booted, while the tip has yet to.
+    LastGood,
 }
 
 impl std::fmt::Display for SeedReason {
@@ -152,6 +155,7 @@ impl std::fmt::Display for SeedReason {
             SeedReason::Unset => "unset",
             SeedReason::Reaped => "saved pick reaped",
             SeedReason::TipMoved => "tip moved",
+            SeedReason::LastGood => "last good moved",
         })
     }
 }
@@ -164,19 +168,34 @@ pub struct SavedDefault<'a> {
     /// The kver boot-manager recorded the last time it set the default; None
     /// when it never has, or when the record predates this field.
     pub seeded: Option<&'a str>,
-    /// Whether the loader counts boot attempts and demotes a default that
-    /// fails, which is what makes advancing onto an unproven kernel safe.
-    pub counted: bool,
+}
+
+impl SavedDefault<'_> {
+    /// Whether boot-manager put the saved pick there, and may move it. See
+    /// [`choose_default`] for why an absent record reads as ours.
+    pub fn ours(&self) -> bool {
+        match self.current {
+            Some(current) => self.seeded.is_none_or(|s| s == current),
+            None => true,
+        }
+    }
+}
+
+fn running_tip<'d, 'a>(decision: &'d KeepDecision<'a>, ktype: &str) -> Option<&'d Keep<'a>> {
+    decision
+        .keep
+        .iter()
+        .find(|kp| kp.kernel.ktype == ktype && kp.reasons.contains(&KeepReason::Tip))
 }
 
 /// Choose the saved default entry.
 ///
 /// Two writers share one firmware variable: a deliberate menu pick (systemd-boot
-/// `d` under `default @saved`) and boot-manager's own seed. The value alone
-/// cannot say which wrote it, so [`SavedDefault::seeded`] is the tie-breaker --
-/// the kver recorded when boot-manager last set it. Equal means the pick is
-/// still ours and may follow the tip; different means a human moved it, and it
-/// is then left alone until the entry it names is reaped.
+/// `d`) and boot-manager's own seed. The value alone cannot say which wrote it,
+/// so [`SavedDefault::seeded`] is the tie-breaker -- the kver recorded when
+/// boot-manager last set it. Equal means the pick is still ours and may move;
+/// different means a human moved it, and it is then left alone until the entry
+/// it names is reaped.
 ///
 /// An absent record reads as ours: it predates the record, and every such value
 /// was seeded by boot-manager, which until then was the only writer in the
@@ -185,12 +204,12 @@ pub struct SavedDefault<'a> {
 /// undo. A deliberate pick made before the record survives one pass at most,
 /// and re-pinning it makes it stick for good.
 ///
-/// Advancing onto a kernel that has never booted is only safe where the loader
-/// counts attempts ([`SavedDefault::counted`]); without counting there is no
-/// fallback, so the tip must have booted successfully at least once first.
-///
-/// Seeding always targets the tip of the *running* kernel's type, so neither a
-/// repair nor an advance moves the user off the flavor they are on.
+/// Whatever it seeds is the *proven pick* of the running kernel's type: the tip
+/// once it has booted, else the newest kernel of the type that has, else the
+/// tip. systemd-boot boots a saved default even after its boot counter is
+/// spent, so a default on an unproven kernel has no fallback; the tip gets its
+/// first boot through [`choose_trial`] instead. Seeding the running type keeps
+/// a repair from moving the user off the flavor they are on.
 ///
 /// `running_ktype` is None when the running kernel is unknown or is not among
 /// the candidates, which leaves the default untouched.
@@ -202,12 +221,16 @@ pub fn choose_default<'a>(
     let Some(ktype) = running_ktype else {
         return DefaultChoice::Leave;
     };
-    let tip = decision
-        .keep
-        .iter()
-        .find(|kp| kp.kernel.ktype == ktype && kp.reasons.contains(&KeepReason::Tip))
-        .map(|kp| kp.kernel);
-    let seed = |reason| tip.map_or(DefaultChoice::Leave, |k| DefaultChoice::Seed(k, reason));
+    let pick = running_tip(decision, ktype).map(|tip| {
+        let good = decision.keep.iter().find(|kp| {
+            kp.kernel.ktype == ktype && kp.reasons.contains(&KeepReason::LastGood)
+        });
+        match good {
+            Some(good) if !tip.kernel.booted_ok => (good.kernel, SeedReason::LastGood),
+            _ => (tip.kernel, SeedReason::TipMoved),
+        }
+    });
+    let seed = |reason| pick.map_or(DefaultChoice::Leave, |(k, _)| DefaultChoice::Seed(k, reason));
 
     let Some(current) = saved.current else {
         return seed(SeedReason::Unset);
@@ -215,11 +238,34 @@ pub fn choose_default<'a>(
     if !decision.keep.iter().any(|kp| kp.kernel.kver == current) {
         return seed(SeedReason::Reaped);
     }
-    let ours = saved.seeded.is_none_or(|s| s == current);
-    match tip {
-        Some(k) if ours && k.kver != current && (saved.counted || k.booted_ok) => {
-            DefaultChoice::Seed(k, SeedReason::TipMoved)
-        }
+    match pick {
+        Some((k, advance)) if saved.ours() && k.kver != current => DefaultChoice::Seed(k, advance),
         _ => DefaultChoice::Keep(current),
     }
+}
+
+/// The kernel to boot once through the loader's one-shot entry, if any: the
+/// running type's tip, while it has yet to boot and the saved default is ours
+/// but names another kernel.
+///
+/// A default that is not ours is a user's pin, and a one-shot would override
+/// it. A tip that is already running is mid-trial, and arming it again would
+/// only spend another boot-counting try. Whether the loader still has a try to
+/// spend is the ESP's to say, not policy's.
+pub fn choose_trial<'a>(
+    decision: &KeepDecision<'a>,
+    running_ktype: Option<&str>,
+    saved: SavedDefault<'_>,
+    choice: &DefaultChoice<'a>,
+) -> Option<&'a Kernel> {
+    let tip = running_tip(decision, running_ktype?)?;
+    if tip.kernel.booted_ok || tip.reasons.contains(&KeepReason::Running) {
+        return None;
+    }
+    let default = match choice {
+        DefaultChoice::Seed(k, _) => k.kver.as_str(),
+        DefaultChoice::Keep(d) if saved.ours() => d,
+        DefaultChoice::Keep(_) | DefaultChoice::Leave => return None,
+    };
+    (default != tip.kernel.kver).then_some(tip.kernel)
 }

@@ -21,10 +21,10 @@
 //! recopy. That is what makes `ensure` cheap and idempotent without hashing tens
 //! of MB each pass.
 //!
-//! The saved default (systemd-boot `default @saved` / `LoaderEntryDefault`) is
-//! firmware state, not a `$BOOT` file, so it sits behind the [`EntryDefault`]
-//! seam: [`EfiVarEntryDefault`] for real hardware, [`MemoryEntryDefault`] for
-//! tests.
+//! The saved default (`LoaderEntryDefault`) and the one-shot entry
+//! (`LoaderEntryOneShot`) are firmware state, not `$BOOT` files, so they sit
+//! behind the [`EntryDefault`] seam: [`EfiVarEntryDefault`] for real hardware,
+//! [`MemoryEntryDefault`] for tests.
 //!
 //! ### Boot counting
 //!
@@ -37,7 +37,7 @@
 //! than reconstructing a path.
 //!
 //! Two consequences worth stating. The entry *id* -- what `LoaderEntryDefault`
-//! stores -- is the counter-free name, per the Boot Loader Specification, so
+//! and `LoaderEntryOneShot` store -- is the counter-free name, per the Boot Loader Specification, so
 //! the saved default survives the renames. And the renaming happens on FAT: a
 //! lost bless rename leaves the counter in place, so systemd-boot keeps
 //! counting down and eventually demotes a kernel that boots perfectly well.
@@ -59,13 +59,15 @@ use crate::Error;
 /// systemd-boot loader GUID, for the `LoaderEntryDefault` EFI variable.
 const LOADER_GUID: &str = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
-/// Read/write the saved default entry id (systemd-boot `default @saved`). The
-/// id is the entry's `.conf` filename, e.g. `abcd-6.18.2-stable.conf`.
+/// Read/write the saved default entry id and set the one-shot entry. The id is
+/// the entry's `.conf` filename, e.g. `abcd-6.18.2-stable.conf`.
 pub trait EntryDefault {
     /// The currently saved default entry id, or None if unset.
     fn get(&self) -> Result<Option<String>, Error>;
     /// Persist `entry_id` as the saved default.
     fn set(&mut self, entry_id: &str) -> Result<(), Error>;
+    /// Boot `entry_id` on the next start only.
+    fn set_oneshot(&mut self, entry_id: &str) -> Result<(), Error>;
 }
 
 #[derive(Debug, Clone)]
@@ -280,8 +282,24 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
         self.default.set(&id)
     }
 
-    fn counts_boots(&self) -> bool {
-        self.cfg.tries > 0
+    fn arm_trial(&mut self, kernel: &Kernel) -> Result<bool, Error> {
+        let Some(entry) = self.find_entry(&kernel.kver)? else {
+            vlog!("esp: no entry for {}; nothing to try", kernel.kver);
+            return Ok(false);
+        };
+        let spent = entry
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(tries_left)
+            .is_some_and(|left| left == 0);
+        if spent {
+            vlog!("esp: {} has no boot-counting tries left; not trying it again", entry.display());
+            return Ok(false);
+        }
+        let id = self.entry_id(&kernel.kver);
+        vlog!("esp: one-shot -> {id}");
+        self.default.set_oneshot(&id)?;
+        Ok(true)
     }
 }
 
@@ -291,6 +309,7 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
 #[derive(Debug, Default, Clone)]
 pub struct MemoryEntryDefault {
     pub current: Option<String>,
+    pub oneshot: Option<String>,
 }
 
 impl EntryDefault for MemoryEntryDefault {
@@ -301,10 +320,15 @@ impl EntryDefault for MemoryEntryDefault {
         self.current = Some(entry_id.to_string());
         Ok(())
     }
+    fn set_oneshot(&mut self, entry_id: &str) -> Result<(), Error> {
+        self.oneshot = Some(entry_id.to_string());
+        Ok(())
+    }
 }
 
 /// Real `LoaderEntryDefault` access. Reads efivarfs directly (safe); writes via
-/// `bootctl set-default`, which handles the efivarfs immutable flag. Both
+/// `bootctl set-default` and `set-oneshot`, which handle the efivarfs immutable
+/// flag. Both
 /// require a systemd-boot UEFI environment and are not exercised by unit tests.
 #[derive(Debug, Clone)]
 pub struct EfiVarEntryDefault {
@@ -326,7 +350,7 @@ impl EfiVarEntryDefault {
         self
     }
 
-    /// Why a saved default cannot be written, or None when it can. These are
+    /// Why a loader variable cannot be written, or None when it can. These are
     /// the two cases `bootctl set-default` refuses as "Not booted with a
     /// supported boot loader": efivarfs is not mounted, or the boot did not go
     /// through systemd-boot, which is what publishes `LoaderInfo`.
@@ -364,17 +388,27 @@ impl EntryDefault for EfiVarEntryDefault {
     }
 
     fn set(&mut self, entry_id: &str) -> Result<(), Error> {
+        self.bootctl("set-default", entry_id)
+    }
+
+    fn set_oneshot(&mut self, entry_id: &str) -> Result<(), Error> {
+        self.bootctl("set-oneshot", entry_id)
+    }
+}
+
+impl EfiVarEntryDefault {
+    fn bootctl(&self, verb: &str, entry_id: &str) -> Result<(), Error> {
         if let Some(why) = self.unavailable() {
             return Err(Error::EfiVarsUnavailable(why));
         }
-        vlog!("exec bootctl set-default {entry_id}");
+        vlog!("exec bootctl {verb} {entry_id}");
         let status = Command::new("bootctl")
-            .arg("set-default")
+            .arg(verb)
             .arg(entry_id)
             .status()
             .map_err(|e| Error::Esp(format!("spawn bootctl: {e}")))?;
         if !status.success() {
-            return Err(Error::Esp(format!("bootctl set-default {entry_id} failed: {status}")));
+            return Err(Error::Esp(format!("bootctl {verb} {entry_id} failed: {status}")));
         }
         Ok(())
     }
@@ -401,6 +435,16 @@ fn is_counter(s: &str) -> bool {
     };
     let digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
     digits(left) && done.is_none_or(digits)
+}
+
+/// The tries a counted `.conf` stem has left, or None when it carries no
+/// counter.
+fn tries_left(stem: &str) -> Option<u32> {
+    let (_, counter) = stem.rsplit_once('+')?;
+    if !is_counter(counter) {
+        return None;
+    }
+    counter.split('-').next()?.parse().ok()
 }
 
 /// Copy onto `$BOOT` only when the destination is absent: a unique kver pins

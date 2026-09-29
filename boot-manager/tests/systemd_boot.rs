@@ -1,9 +1,11 @@
 //! systemd-boot adapter: file-level behavior on a temp `$BOOT`, plus a full
 //! `Manager` pass driving it so you can watch the menu roll with the keep-set.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use boot_manager::esp::EspWriter;
 use boot_manager::initrd::{InitrdArtifact, InitrdProvider};
@@ -11,7 +13,9 @@ use boot_manager::journal::BootJournal;
 use boot_manager::kernel::Kernel;
 use boot_manager::policy::RetentionConfig;
 use boot_manager::store::{KernelArtifacts, KernelCache, KernelSource};
-use boot_manager::systemd_boot::{MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp};
+use boot_manager::systemd_boot::{
+    EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp,
+};
 use boot_manager::{Error, Manager};
 
 mod common;
@@ -81,7 +85,7 @@ fn ensure_writes_entry_images_and_loader_conf_idempotently() {
     assert_eq!(fs::read(boot.path().join("abcd/6.18.2-stable/linux")).unwrap(), b"VMLINUZ");
     assert_eq!(fs::read(boot.path().join("abcd/6.18.2-stable/initrd")).unwrap(), b"INITRD");
 
-    // loader.conf carries `default @saved` so user picks persist.
+    // `default @saved` boots the last-booted entry wherever no default is saved.
     assert_eq!(
         fs::read_to_string(boot.path().join("loader/loader.conf")).unwrap(),
         "default @saved\ntimeout 5\n"
@@ -160,7 +164,7 @@ fn default_roundtrips_and_ignores_foreign_entries() {
     // the manager will re-seed rather than trust it.
     let foreign = SystemdBootEsp::new(
         cfg(boot.path()),
-        MemoryEntryDefault { current: Some("other-9.9.9-stable.conf".to_string()) },
+        MemoryEntryDefault { current: Some("other-9.9.9-stable.conf".to_string()), oneshot: None },
     );
     assert_eq!(foreign.default_entry().unwrap(), None);
 }
@@ -446,14 +450,105 @@ fn a_kver_ending_in_plus_is_not_read_as_a_counter() {
     assert_eq!(esp.default_entry().unwrap().as_deref(), Some("6.18.2+"));
 }
 
-/// `tries` is what tells the manager whether a default that fails to boot will
-/// demote itself, which is what gates advancing the saved default onto a kernel
-/// that has never booted.
+/// A [`MemoryEntryDefault`] the test can still read once the adapter owns it.
+#[derive(Clone, Default)]
+struct SharedDefault(Rc<RefCell<MemoryEntryDefault>>);
+
+impl EntryDefault for SharedDefault {
+    fn get(&self) -> Result<Option<String>, Error> {
+        self.0.borrow().get()
+    }
+    fn set(&mut self, entry_id: &str) -> Result<(), Error> {
+        self.0.borrow_mut().set(entry_id)
+    }
+    fn set_oneshot(&mut self, entry_id: &str) -> Result<(), Error> {
+        self.0.borrow_mut().set_oneshot(entry_id)
+    }
+}
+
+/// The one-shot names the counter-free entry id, as the saved default does, and
+/// leaves the saved default alone.
 #[test]
-fn counts_boots_reports_whether_boot_counting_is_on() {
+fn a_fresh_counted_entry_is_armed_by_its_id() {
     let boot = tempdir().unwrap();
-    let counting = SystemdBootEsp::new(counting_cfg(boot.path()), MemoryEntryDefault::default());
-    assert!(counting.counts_boots());
-    let plain = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
-    assert!(!plain.counts_boots());
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let vars = SharedDefault::default();
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), vars.clone());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    assert!(esp.arm_trial(&k).unwrap());
+
+    assert_eq!(vars.0.borrow().oneshot.as_deref(), Some("abcd-6.18.2-stable.conf"));
+    assert_eq!(vars.0.borrow().current, None);
+}
+
+#[test]
+fn a_counter_with_tries_left_is_armed() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let vars = SharedDefault::default();
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), vars.clone());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    fs::rename(
+        boot.path().join("loader/entries/abcd-6.18.2-stable+3.conf"),
+        boot.path().join("loader/entries/abcd-6.18.2-stable+1-2.conf"),
+    )
+    .unwrap();
+
+    assert!(esp.arm_trial(&k).unwrap());
+    assert_eq!(vars.0.borrow().oneshot.as_deref(), Some("abcd-6.18.2-stable.conf"));
+}
+
+/// systemd-boot has spent every try on it: the kernel has failed as often as
+/// `tries` allows, and repeated `update` runs must not keep retrying it.
+#[test]
+fn a_spent_counter_is_not_armed() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let vars = SharedDefault::default();
+
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), vars.clone());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    fs::rename(
+        boot.path().join("loader/entries/abcd-6.18.2-stable+3.conf"),
+        boot.path().join("loader/entries/abcd-6.18.2-stable+0-3.conf"),
+    )
+    .unwrap();
+
+    assert!(!esp.arm_trial(&k).unwrap());
+    assert_eq!(vars.0.borrow().oneshot, None);
+}
+
+/// Without counting there is no counter to spend; `update` runs once per kernel
+/// install, which is what bounds the retries then.
+#[test]
+fn an_uncounted_entry_is_armed() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let vars = SharedDefault::default();
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), vars.clone());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    assert!(esp.arm_trial(&k).unwrap());
+    assert_eq!(vars.0.borrow().oneshot.as_deref(), Some("abcd-6.18.2-stable.conf"));
+}
+
+#[test]
+fn a_kernel_with_no_entry_is_not_armed() {
+    let boot = tempdir().unwrap();
+    let vars = SharedDefault::default();
+    let mut esp = SystemdBootEsp::new(counting_cfg(boot.path()), vars.clone());
+
+    assert!(!esp.arm_trial(&Kernel::new("6.18.2-stable", "stable", 2)).unwrap());
+    assert_eq!(vars.0.borrow().oneshot, None);
 }
