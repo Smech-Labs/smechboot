@@ -22,10 +22,11 @@ use crate::Error;
 /// `docs/KERNEL-PACKAGE-CONTRACT.md`.
 #[derive(Debug, Clone)]
 pub struct KernelArtifacts {
-    /// `<kver>.erofs` -- the signed image carrying vmlinuz, the complete
-    /// (depmod'd) `/lib/modules/<kver>`, config, and System.map.
+    /// `<kver>.erofs` -- the image carrying vmlinuz, the complete (depmod'd)
+    /// `/lib/modules/<kver>`, config, and System.map.
     pub image: PathBuf,
-    /// `<kver>.erofs.sig` -- optional detached signature, verified before mount.
+    /// `<kver>.erofs.sig` -- optional detached signature; discovered only, not
+    /// yet copied or verified (see SECURITY.md).
     pub signature: Option<PathBuf>,
     /// `<kver>.devel.erofs` -- optional build tree for out-of-tree (DKMS) module
     /// builds; mounted at `/lib/modules/<kver>/build` on demand.
