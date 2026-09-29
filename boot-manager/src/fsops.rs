@@ -73,3 +73,15 @@ pub fn read_dir_or_empty(dir: &Path) -> Result<Vec<fs::DirEntry>, String> {
         Err(e) => Err(format!("read dir {}: {e}", dir.display())),
     }
 }
+
+/// A file's trimmed contents, or None when it is absent or blank.
+pub fn read_trimmed(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(s) => {
+            let t = s.trim();
+            Ok((!t.is_empty()).then(|| t.to_string()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}

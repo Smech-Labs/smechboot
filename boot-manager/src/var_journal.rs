@@ -15,9 +15,9 @@
 //! operator constructs the journal with [`RunningSource::Absent`], which makes
 //! `update` ensure the keep-set but refuse to reap (see `docs/DESIGN.md` 6.1).
 
-use std::fs;
 use std::path::PathBuf;
 
+use crate::fsops;
 use crate::journal::BootJournal;
 use crate::kernel;
 use crate::runtime::OSRELEASE;
@@ -80,14 +80,7 @@ impl BootJournal for VarJournal {
         match &self.running {
             RunningSource::Absent => Ok(None),
             RunningSource::Fixed(k) => Ok(Some(k.clone())),
-            RunningSource::Proc(path) => match fs::read_to_string(path) {
-                Ok(s) => {
-                    let t = s.trim();
-                    Ok((!t.is_empty()).then(|| t.to_string()))
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(Error::Journal(format!("read {}: {e}", path.display()))),
-            },
+            RunningSource::Proc(path) => fsops::read_trimmed(path).map_err(Error::Journal),
         }
     }
 
@@ -98,35 +91,20 @@ impl BootJournal for VarJournal {
 
     fn report_booted(&mut self, kver: &str) -> Result<(), Error> {
         valid_kver(kver)?;
-        let dir = self.booted_dir();
-        fs::create_dir_all(&dir).map_err(|e| Error::Journal(format!("mkdir {}: {e}", dir.display())))?;
         let marker = self.marker(kver);
         vlog!("journal: marker {}", marker.display());
         // Existence is the signal; writing the kver makes the file self-describing.
-        // Idempotent: re-marking an already-good kver is a harmless overwrite.
-        crate::atomic::write(&marker, format!("{kver}\n").as_bytes())
-            .map_err(|e| Error::Journal(format!("write {}: {e}", marker.display())))
+        fsops::write_if_changed(&marker, format!("{kver}\n").as_bytes()).map_err(Error::Journal)
     }
 
     fn seeded_default(&self) -> Result<Option<String>, Error> {
-        let path = self.seeded_file();
-        match fs::read_to_string(&path) {
-            Ok(s) => {
-                let t = s.trim();
-                Ok((!t.is_empty()).then(|| t.to_string()))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(Error::Journal(format!("read {}: {e}", path.display()))),
-        }
+        fsops::read_trimmed(&self.seeded_file()).map_err(Error::Journal)
     }
 
     fn record_seeded_default(&mut self, kver: &str) -> Result<(), Error> {
         valid_kver(kver)?;
-        fs::create_dir_all(&self.state_dir)
-            .map_err(|e| Error::Journal(format!("mkdir {}: {e}", self.state_dir.display())))?;
         let path = self.seeded_file();
         vlog!("journal: seeded default {kver} -> {}", path.display());
-        crate::atomic::write(&path, format!("{kver}\n").as_bytes())
-            .map_err(|e| Error::Journal(format!("write {}: {e}", path.display())))
+        fsops::write_if_changed(&path, format!("{kver}\n").as_bytes()).map_err(Error::Journal)
     }
 }
