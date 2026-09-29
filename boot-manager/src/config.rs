@@ -3,7 +3,8 @@
 //! The package trigger runs `boot-manager update` with no arguments, so every
 //! knob comes from this file. It is a small TOML subset parsed by hand (no
 //! `toml` dependency, matching [`crate::meta`]): top-level `key = value` lines,
-//! one `[initrd]` section, `#` full-line comments, and blank lines. Values are
+//! one `[initrd]` section, `#` comments (full-line or after a value; a `#`
+//! inside quotes is literal), and blank lines. Values are
 //! quoted strings, bare integers, or a single-line array of quoted strings.
 //! Unknown keys and sections are errors -- a typo in boot config should fail
 //! loudly, not silently drop a setting.
@@ -107,8 +108,6 @@ impl Config {
         for (i, raw) in text.lines().enumerate() {
             let line = raw.trim();
             let n = i + 1;
-            // Only full-line comments, so a `#` inside a value (e.g. a cmdline)
-            // is never mistaken for one.
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -122,7 +121,8 @@ impl Config {
             let (key, val) = line
                 .split_once('=')
                 .ok_or_else(|| format!("line {n}: expected `key = value`, got {line:?}"))?;
-            let (key, val) = (key.trim(), val.trim());
+            let val = crate::meta::strip_comment(val.trim()).map_err(|m| format!("line {n}: {m}"))?;
+            let key = key.trim();
             match (in_initrd, key) {
                 (false, "boot_root") => cfg.boot_root = PathBuf::from(unquote(val, n)?),
                 (false, "entry_token") => cfg.entry_token = Some(unquote(val, n)?),

@@ -43,3 +43,23 @@ fn render_round_trips_through_parse() {
     let rendered = meta::render("mainline-debug", 20260701);
     assert_eq!(meta::parse(&rendered).unwrap(), ("mainline-debug".to_string(), 20260701));
 }
+
+/// KERNEL-PACKAGE-CONTRACT.md section 3's example, verbatim: a package that
+/// copies it must not abort every update.
+#[test]
+fn the_contract_example_parses() {
+    let text = "type    = \"stable\"     # the kernel type / source-package family\n\
+                release = 20260618      # monotonic ordering within the type; higher is newer\n";
+    assert_eq!(meta::parse(text).unwrap(), ("stable".to_string(), 20260618));
+}
+
+#[test]
+fn a_hash_inside_the_quotes_is_part_of_the_type() {
+    let text = "type = \"odd#type\" # comment\nrelease = 1\n";
+    assert_eq!(meta::parse(text).unwrap().0, "odd#type");
+}
+
+#[test]
+fn text_after_a_quoted_value_is_rejected() {
+    assert!(meta::parse("type = \"stable\" extra\nrelease = 1\n").is_err());
+}

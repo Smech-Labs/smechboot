@@ -3,9 +3,9 @@
 //! Shared by the `/usr` source (which reads the package's sidecar) and the
 //! durable cache (which persists its own copy, so listing the cache needs no
 //! access to `/usr`). Parsed and rendered by hand -- two keys are not worth a
-//! TOML dependency. Full-line `#` comments and blank lines are ignored, and
-//! unknown keys are tolerated so the contract can gain keys without breaking
-//! older readers.
+//! TOML dependency. `#` comments, full-line or after a value, and blank lines
+//! are ignored, and unknown keys are tolerated so the contract can gain keys
+//! without breaking older readers.
 
 use std::path::Path;
 
@@ -33,19 +33,17 @@ pub fn parse(text: &str) -> Result<(String, u64), String> {
             continue;
         }
         let (key, val) = line.split_once('=').ok_or("expected `key = value`")?;
+        let val = strip_comment(val.trim())?;
         match key.trim() {
             "type" => {
-                let v = val.trim();
-                let s = v
+                let s = val
                     .strip_prefix('"')
                     .and_then(|v| v.strip_suffix('"'))
                     .ok_or("`type` must be a quoted string")?;
                 ktype = Some(s.to_string());
             }
             "release" => {
-                release = Some(
-                    val.trim().parse::<u64>().map_err(|_| "`release` must be a non-negative integer")?,
-                );
+                release = Some(val.parse::<u64>().map_err(|_| "`release` must be a non-negative integer")?);
             }
             _ => {}
         }
@@ -57,4 +55,32 @@ pub fn parse(text: &str) -> Result<(String, u64), String> {
 /// [`parse`], used by the cache to persist a kernel's metadata.
 pub fn render(ktype: &str, release: u64) -> String {
     format!("type = \"{ktype}\"\nrelease = {release}\n")
+}
+
+/// A trimmed value with any trailing `# comment` removed. A quoted string or
+/// an array of them ends at its closing delimiter, so a `#` inside the quotes
+/// stays literal -- a kernel cmdline may carry one.
+pub(crate) fn strip_comment(val: &str) -> Result<&str, &'static str> {
+    let end = match val.as_bytes().first() {
+        Some(b'"') => val[1..].find('"').map(|i| i + 2),
+        Some(b'[') => {
+            let mut quoted = false;
+            val.char_indices().find_map(|(i, c)| match c {
+                '"' => {
+                    quoted = !quoted;
+                    None
+                }
+                ']' if !quoted => Some(i + 1),
+                _ => None,
+            })
+        }
+        _ => return Ok(val.split('#').next().unwrap_or_default().trim_end()),
+    };
+    let Some(end) = end else { return Ok(val) };
+    let rest = val[end..].trim_start();
+    if rest.is_empty() || rest.starts_with('#') {
+        Ok(&val[..end])
+    } else {
+        Err("unexpected text after the value")
+    }
 }

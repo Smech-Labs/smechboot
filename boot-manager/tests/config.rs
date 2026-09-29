@@ -82,3 +82,44 @@ fn malformed_lines_and_values_are_rejected() {
 fn empty_boot_root_is_rejected() {
     assert!(Config::parse("boot_root = \"\"").is_err());
 }
+
+/// The example in config.rs's module doc, verbatim, trailing comments and all.
+#[test]
+fn the_documented_example_parses() {
+    let text = r#"
+boot_root   = "/boot"
+cmdline     = "root=LABEL=root ro"   # optional; else /etc/kernel/cmdline
+entry_token = "abcd..."              # optional; else /etc/machine-id
+timeout     = 5
+extra       = 3
+tries       = 3                      # boot-counting attempts; 0 disables
+
+[initrd]
+tier     = "host"                    # none | host | thin
+template = ["dracut", "--sysroot", "{sysroot}", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]
+"#;
+    let cfg = Config::parse(text).unwrap();
+    assert_eq!(cfg.cmdline.as_deref(), Some("root=LABEL=root ro"));
+    assert_eq!(cfg.entry_token.as_deref(), Some("abcd..."));
+    assert_eq!(cfg.tries, 3);
+    assert_eq!(cfg.initrd.tier, InitrdTier::Host);
+    assert_eq!(cfg.initrd.template.len(), 8);
+}
+
+#[test]
+fn a_hash_inside_a_quoted_cmdline_stays_literal_before_a_comment() {
+    let cfg = Config::parse("cmdline = \"root=LABEL=r x=#1\" # note\n").unwrap();
+    assert_eq!(cfg.cmdline.as_deref(), Some("root=LABEL=r x=#1"));
+}
+
+#[test]
+fn a_commented_array_keeps_its_elements() {
+    let cfg = Config::parse("[initrd]\ntier = \"host\"\ntemplate = [\"gen\", \"{output}\"] # two\n").unwrap();
+    assert_eq!(cfg.initrd.template, ["gen", "{output}"]);
+}
+
+#[test]
+fn text_after_a_value_is_an_error() {
+    assert!(Config::parse("timeout = 5 6\n").is_err());
+    assert!(Config::parse("boot_root = \"/efi\" oops\n").is_err());
+}
