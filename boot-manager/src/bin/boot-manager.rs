@@ -155,20 +155,11 @@ fn run_mount_modules(args: &[String]) -> Result<String, String> {
 // --- update -----------------------------------------------------------------
 
 fn update(args: &[String]) -> ExitCode {
-    match run_update(args) {
-        Ok(r) => {
-            print_report(&r);
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("update: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    report("update", run_update(args).map(|r| render_report(&r)))
 }
 
-/// Print a subcommand's one-line outcome, or its error prefixed with the
-/// subcommand name. Every subcommand reports the same way.
+/// Print a subcommand's outcome, or its error prefixed with the subcommand
+/// name. Every subcommand reports the same way.
 fn report(cmd: &str, outcome: Result<String, String>) -> ExitCode {
     match outcome {
         Ok(msg) => {
@@ -344,24 +335,26 @@ fn load_config(cmd: &str, named: Option<&str>) -> Result<Config, String> {
     }
 }
 
-fn print_report(report: &UpdateReport) {
+fn render_report(report: &UpdateReport) -> String {
+    let mut lines = Vec::new();
     if report.gc_skipped {
-        println!("running kernel unknown: ensured keep-set, skipped reaping");
+        lines.push("running kernel unknown: ensured keep-set, skipped reaping".to_string());
     }
-    println!("kept:    {}", list_or_none(report.kept.iter().map(String::as_str)));
-    println!("reaped:  {}", list_or_none(report.reaped.iter().map(String::as_str)));
+    lines.push(format!("kept:    {}", list_or_none(report.kept.iter().map(String::as_str))));
+    lines.push(format!("reaped:  {}", list_or_none(report.reaped.iter().map(String::as_str))));
     if let Some(d) = &report.default {
-        println!("default: {d}");
+        lines.push(format!("default: {d}"));
     }
     if let Some((kver, why)) = &report.default_unsaved {
-        println!("default: {kver} not saved ({why}); the loader orders the entries itself");
+        lines.push(format!("default: {kver} not saved ({why}); the loader orders the entries itself"));
     }
     if let Some(kver) = &report.trial {
-        println!("trial:   {kver} boots once on the next start");
+        lines.push(format!("trial:   {kver} boots once on the next start"));
     }
     if let Some((kver, why)) = &report.trial_unsaved {
-        println!("trial:   {kver} not armed ({why})");
+        lines.push(format!("trial:   {kver} not armed ({why})"));
     }
+    lines.join("\n")
 }
 
 fn read_kernel_cmdline() -> Option<String> {
