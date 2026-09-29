@@ -399,3 +399,14 @@ fn a_foreign_default_suppresses_the_trial() {
     let d = decide(&kernels, Some("6.18.1-stable"), &t);
     assert_eq!(trial(&d, foreign(None)), None);
 }
+
+/// These strings are what `-v` prints for each decision.
+#[test]
+fn reasons_render_for_the_trace() {
+    let keep: Vec<String> =
+        [KeepReason::Running, KeepReason::Tip, KeepReason::LastGood, KeepReason::Extra].map(|r| r.to_string()).into();
+    assert_eq!(keep, ["running", "tip", "last-good", "extra"]);
+    let seed: Vec<String> =
+        [SeedReason::Unset, SeedReason::Reaped, SeedReason::TipMoved, SeedReason::LastGood].map(|r| r.to_string()).into();
+    assert_eq!(seed, ["unset", "saved pick reaped", "tip moved", "last good moved"]);
+}
