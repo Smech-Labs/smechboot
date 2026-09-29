@@ -3,17 +3,16 @@
 //! Whether a kernel needs an initrd at all -- and if so, who builds it -- varies
 //! per composition consumer (see `docs/DESIGN.md` section 10), so it is a seam
 //! rather than a baked-in choice. The `update` pass picks a backend per its
-//! config; three tiers are supported:
+//! config; two tiers are supported:
 //!
 //! - *none* ([`NoInitrd`]) -- the kernel reaches root unaided (built-in storage
 //!   and fs drivers, simple or cmdline-assembled root). The entry carries no
 //!   `initrd` line. Fastest boot; the compose-fhs "no initrd whatsoever" case.
-//! - *thin* -- a small Rust-built initrd baking in a configured kmod set from
-//!   the cache's `modules_dir`. Placeholder, not pursued: the atomic slice root
-//!   is assembled by systemd-in-initrd in a prebuilt UKI, not a bespoke initrd
-//!   (see `docs/DESIGN.md` 7 and 9).
 //! - *host* -- shell out to a generic generator (dracut, mkinitcpio, ...) for
 //!   unknown hardware or complex root topologies.
+//!
+//! A *thin* tier is parsed but rejected at config time: the atomic slice root
+//! is assembled by systemd-in-initrd in a prebuilt UKI (`docs/DESIGN.md` 7, 9).
 //!
 //! boot-manager owns host generation: this trait is the single entrance point,
 //! driven by `update`, never a per-package generator step. Generated initrds are
@@ -81,12 +80,6 @@ pub enum InitrdBackend<G: Generator> {
     None(NoInitrd),
     /// Tier *host*: generate via the configured command template.
     Host(HostInitrd<G>),
-    /// Tier *thin*: a small Rust-built initrd. Placeholder only -- selecting it
-    /// fails loudly rather than silently booting without the initrd it promised.
-    /// The atomic slice consumer assembles its root with systemd-in-initrd in a
-    /// prebuilt UKI (see `docs/DESIGN.md` sections 7 and 9), so a bespoke thin
-    /// initrd is not currently pursued; this variant is kept as a seam.
-    Thin,
 }
 
 impl<G: Generator> InitrdProvider for InitrdBackend<G> {
@@ -98,9 +91,6 @@ impl<G: Generator> InitrdProvider for InitrdBackend<G> {
         match self {
             InitrdBackend::None(p) => p.resolve(kernel, modules_dir),
             InitrdBackend::Host(p) => p.resolve(kernel, modules_dir),
-            InitrdBackend::Thin => {
-                Err(Error::Initrd("thin initrd tier is configured but not yet implemented".into()))
-            }
         }
     }
 }

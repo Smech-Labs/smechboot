@@ -5,7 +5,7 @@ use std::path::Path;
 
 use boot_manager::host_initrd::{HostInitrd, MemoryGenerator};
 use boot_manager::initrd::{InitrdBackend, InitrdProvider, NoInitrd};
-use boot_manager::{Error, Kernel};
+use boot_manager::Kernel;
 mod common;
 use common::TempDir;
 
@@ -28,11 +28,4 @@ fn host_variant_generates_through_its_backend() {
 
     let art = backend.resolve(&kernel(), Path::new("/x/modules")).unwrap().unwrap();
     assert!(art.path.exists(), "host tier produced an initrd via the enum");
-}
-
-#[test]
-fn thin_variant_errors_until_implemented() {
-    let mut backend: InitrdBackend<MemoryGenerator> = InitrdBackend::Thin;
-    let err = backend.resolve(&kernel(), Path::new("/x")).unwrap_err();
-    assert!(matches!(err, Error::Initrd(_)), "thin tier must fail, not boot initrd-less: {err:?}");
 }
