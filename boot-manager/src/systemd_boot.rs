@@ -13,12 +13,15 @@
 //! $BOOT/loader/entries/<token>-<kver>.conf     one BLS Type 1 entry per kernel
 //! $BOOT/<token>/<kver>/linux                    vmlinuz copy
 //! $BOOT/<token>/<kver>/initrd                   initrd copy (microcode prepended)
+//! $BOOT/<token>/<kver>/initrd.key               the copy's InitrdArtifact key
 //! ```
 //!
 //! A unique kver (distinct `CONFIG_LOCALVERSION` per type) pins one kernel's
 //! bytes and every copy is published whole, so a `linux` already on `$BOOT` at
 //! the source's size is the right one. That is what makes `ensure` cheap and
-//! idempotent without hashing tens of MB each pass.
+//! idempotent without hashing tens of MB each pass. An initrd is not pinned by
+//! the kver -- a new generator template rebuilds it -- so its key is recorded
+//! beside it and a changed key is recopied.
 //!
 //! The saved default (`LoaderEntryDefault`) and the one-shot entry
 //! (`LoaderEntryOneShot`) are firmware state, not `$BOOT` files, so they sit
@@ -233,15 +236,27 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
 
         fsops::copy_if_absent(vmlinuz, &dir.join("linux")).map_err(Error::Esp)?;
         let dst_initrd = dir.join("initrd");
+        let dst_key = dir.join("initrd.key");
         match initrd {
-            Some(art) => fsops::copy_if_absent(&art.path, &dst_initrd).map_err(Error::Esp)?,
+            // The key is written after the bytes, so a crash between the two
+            // reads as a stale key and recopies.
+            Some(art) => {
+                let placed = fs::read_to_string(&dst_key).ok();
+                if placed.as_deref() == Some(art.key.as_str()) {
+                    fsops::copy_if_absent(&art.path, &dst_initrd).map_err(Error::Esp)?;
+                } else {
+                    fsops::copy(&art.path, &dst_initrd).map_err(Error::Esp)?;
+                }
+                fsops::write_if_changed(&dst_key, art.key.as_bytes()).map_err(Error::Esp)?;
+            }
             // No-initrd tier: clear a copy left by a prior tiered config so the
             // entry never points at a dead file.
             None => {
                 if dst_initrd.exists() {
                     vlog!("esp: rm {} (no-initrd tier)", dst_initrd.display());
                 }
-                fsops::remove_file_idem(&dst_initrd).map_err(Error::Esp)?
+                fsops::remove_file_idem(&dst_initrd).map_err(Error::Esp)?;
+                fsops::remove_file_idem(&dst_key).map_err(Error::Esp)?;
             }
         }
 

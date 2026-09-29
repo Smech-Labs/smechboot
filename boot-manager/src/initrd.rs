@@ -34,10 +34,9 @@ use std::path::{Path, PathBuf};
 pub struct InitrdArtifact {
     /// Filesystem path to the assembled initrd.
     pub path: PathBuf,
-    /// Hash of the inputs that produced it (kver, engine, config, microcode
-    /// set). It names the cache file, so a generating backend detects its own
-    /// hit by path and reaps the entries whose key no longer matches; `update`
-    /// and the ESP go by existence and never read it.
+    /// Hash of the inputs that produced it (kver and generator template). It
+    /// names the cache file, so a generating backend detects its own hit by
+    /// path; the ESP records it beside its copy and recopies when it changes.
     pub key: String,
 }
 

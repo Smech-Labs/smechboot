@@ -22,6 +22,11 @@ pub fn copy_if_absent(src: &Path, dst: &Path) -> Result<(), String> {
         crate::vlog!("{} is already there", dst.display());
         return Ok(());
     }
+    copy(src, dst)
+}
+
+/// Copy `src` over `dst`, published whole.
+pub fn copy(src: &Path, dst: &Path) -> Result<(), String> {
     crate::vlog!("copy {} -> {}", src.display(), dst.display());
     let copied = fs::File::open(src).and_then(|mut f| crate::atomic::write_from(dst, &mut f));
     copied.map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))

@@ -282,9 +282,12 @@ that is not ours says which kernel to boot, and a one-shot would override it.
   boot-manager owns host generation -- the single entrance point, invoked by the
   install-time `boot-manager update` trigger, never a per-package generator
   step. Host-generated initrds are cached in writable `/var`, keyed by a hash of
-  their inputs (kver, engine/template, microcode set), so `update` regenerates
-  only on a cache miss and the ESP write stays a cheap byte-copy off the
-  boot-critical path. An initrd is a *derived* artifact: its durability follows
+  the kver and the command template (which stands in for engine and config), so
+  `update` regenerates only on a cache miss and the ESP write stays a cheap
+  byte-copy off the boot-critical path. The ESP keeps that key beside its copy
+  (`$BOOT/<token>/<kver>/initrd.key`) and recopies when it changes, so a new
+  template reaches kernels already on the menu. A microcode package update
+  alone does not change the key and does not rebuild. An initrd is a *derived* artifact: its durability follows
   module durability (section 1.3), so it needs no store of its own beyond the
   `/var` cache and the ESP copy. Early microcode (`*-ucode.cpio` first) is
   bundled by whichever tier produces the artifact (the host template, or the

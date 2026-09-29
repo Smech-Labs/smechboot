@@ -591,3 +591,51 @@ fn a_failed_kernel_copy_leaves_nothing_behind() {
         .collect();
     assert!(left.is_empty(), "left behind: {left:?}");
 }
+
+fn initrd_art(dir: &Path, key: &str, bytes: &[u8]) -> InitrdArtifact {
+    let path = dir.join(format!("{key}.img"));
+    write(&path, bytes);
+    InitrdArtifact { path, key: key.to_string() }
+}
+
+/// Editing the generator template rebuilds the initrd under a new key; a kernel
+/// already on the menu must boot the new one, not the copy placed before.
+#[test]
+fn a_changed_initrd_key_is_recopied() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let kdir = boot.path().join("abcd/6.18.2-stable");
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, Some(&initrd_art(cache.path(), "aaaa", b"OLD-A"))).unwrap();
+    assert_eq!(fs::read_to_string(kdir.join("initrd.key")).unwrap(), "aaaa");
+
+    // Same size on purpose: only the key can tell these apart.
+    esp.ensure(&k, &vmlinuz, Some(&initrd_art(cache.path(), "bbbb", b"NEW-B"))).unwrap();
+    assert_eq!(fs::read(kdir.join("initrd")).unwrap(), b"NEW-B");
+    assert_eq!(fs::read_to_string(kdir.join("initrd.key")).unwrap(), "bbbb");
+
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+    assert!(!kdir.join("initrd").exists());
+    assert!(!kdir.join("initrd.key").exists());
+}
+
+/// An ESP populated before the key was recorded has an initrd and no key: it is
+/// recopied once, and the key written.
+#[test]
+fn an_initrd_without_a_recorded_key_is_recopied_once() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let kdir = boot.path().join("abcd/6.18.2-stable");
+    write(&kdir.join("initrd"), b"STALE");
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, Some(&initrd_art(cache.path(), "cccc", b"FRESH"))).unwrap();
+
+    assert_eq!(fs::read(kdir.join("initrd")).unwrap(), b"FRESH");
+    assert_eq!(fs::read_to_string(kdir.join("initrd.key")).unwrap(), "cccc");
+}
