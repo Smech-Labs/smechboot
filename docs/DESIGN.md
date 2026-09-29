@@ -181,10 +181,12 @@ has proven itself.
 
 ### 6.3 Default selection
 
-systemd-boot is the UEFI bootloader. Each kept kernel is a BLS Type 1 entry,
-and `loader.conf` uses `default @saved`, so a user's interactive menu pick
-persists in firmware (`LoaderEntryDefault`). boot-manager owns `loader.conf` as
-part of the ESP keep-set mirror.
+systemd-boot is the UEFI bootloader. Each kept kernel is a BLS Type 1 entry.
+The saved default is the `LoaderEntryDefault` EFI variable: `bootctl
+set-default` writes it, and so does a user pressing `d` on an entry at the
+menu. Once set it overrides `loader.conf`'s `default @saved`, which only names
+the last-booted entry (`LoaderEntryLastBooted`) for a machine that has no saved
+default. boot-manager owns `loader.conf` as part of the ESP keep-set mirror.
 
 Menu order comes from two fields, not one. The entry's `sort-key` is the kernel
 *type*, which groups the flavors and is what keeps them out of the filename
@@ -202,22 +204,47 @@ boot-manager's own seed. The value alone cannot say which wrote it, so the
 manager records the kver it last seeded, on durable state at
 `/var/lib/boot-manager/default-seeded`. That record is the tie-breaker:
 
-- **saved == our record** -- still ours, so it follows the running type's tip as
-  the tip moves. Without this an upgraded machine silently reverts to the kernel
-  it was first seeded with, on every reboot, forever.
+- **saved == our record** -- still ours, so it follows the running type's
+  *proven pick* (below). Without this an upgraded machine silently reverts to
+  the kernel it was first seeded with, on every reboot, forever.
 - **saved != our record** -- a human moved it. Left alone until the entry it
   names is reaped, at which point the repair below applies.
 - **no record** -- read as ours. Every such value was seeded by boot-manager,
   which until the record existed was the only writer in the ordinary flow; the
   alternative is leaving every existing install frozen. A deliberate pick made
   before the record survives one pass, and re-pinning it makes it stick.
-- **saved is unset, or names a reaped entry** -- seed/repair to the running
-  type's tip, as before.
+- **saved is unset, or names a reaped entry** -- seed/repair to the proven
+  pick.
 
-Advancing onto a kernel that has never booted is only safe because systemd-boot
-counts attempts and demotes a default that fails (section 6.2). Where counting
-is off (`tries = 0`, the GRUB case) there is no fallback, so the manager waits
-until the tip has booted successfully at least once before following it.
+The proven pick is the running type's tip once it has booted successfully, and
+until then the newest kernel of that type that has (the keep-set's last-good).
+Only when no kernel of the type has ever booted does it fall back to the
+unproven tip, since there is nothing better to name. The saved default never
+advances onto a kernel that has yet to boot.
+
+That rule is not optional. systemd-boot looks the saved default up without
+consulting the boot counter, so an entry that has spent every try -- `+0-3` --
+is still the default and is booted again on every start; a bad entry is only
+sorted to the end of the menu. A default on an unproven kernel that panics
+loops the machine until someone at the console picks another entry, which on a
+locked-root image means the hypervisor console.
+
+A new tip still gets tried without anyone at the menu. When the tip of the
+running type has not booted and the saved default is ours but names another
+kernel, `update` sets the tip as the loader's one-shot entry
+(`LoaderEntryOneShot`, via `bootctl set-oneshot`). systemd-boot boots it once
+and clears the variable; if it fails, the next start comes back to the saved
+default by itself. If it comes up, `report-booted` marks it good and then
+re-runs this default selection, which now advances the saved default onto it.
+That is why `report-booted` touches the default at all: `update` runs only when
+a kernel is installed, so without it the next reboot would return to the old
+kernel until some later install.
+
+The one-shot is armed only by `update`, never at boot, so a failed tip is tried
+once per `update` pass rather than on every start. Where boot counting is on,
+a tip whose counter is spent (`+0-<n>`) is not armed again, which bounds even
+repeated manual `update` runs. A user's own pin suppresses the trial: a default
+that is not ours says which kernel to boot, and a one-shot would override it.
 
 ## 7. Hard constraints on kernel packages
 
@@ -428,8 +455,8 @@ relationship is tracked in section 9.
   (`systemd/boot-manager-report-booted.service`).
 - `systemd_boot` -- concrete `EspWriter`: rolls BLS Type 1 entries +
   `loader.conf` onto `$BOOT`, copies `vmlinuz`/`initrd` from the cache, and
-  reads/writes the saved default behind an `EntryDefault` seam (efivarfs +
-  `bootctl` for real, in-memory for tests).
+  reads/writes the saved default and sets the one-shot entry behind an
+  `EntryDefault` seam (efivarfs + `bootctl` for real, in-memory for tests).
 - `manager` -- orchestration: union cached + `/usr` kernels, compute the
   keep-set, import + materialize kept kernels in the cache, write the ESP, then
   evict reaped kernels from the cache.

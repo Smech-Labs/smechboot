@@ -59,13 +59,19 @@ arguments.
     Reaping is refused outright when the running kernel cannot be determined: the
     keep-set is still ensured, nothing is removed, and the report says so.
 
-    The pass also keeps the loader's saved default current. Under
-    *default @saved* the default boot entry is firmware state that a user can
-    set from the menu, so `boot-manager` moves it only when it is the one who
-    put it there: it seeds an unset default, repairs one naming a reaped entry,
-    and advances its own earlier seed as the tip moves -- but a default a user
+    The pass also keeps the loader's saved default current. The saved default
+    is firmware state that a user can also set from the menu (the `d` key), so
+    `boot-manager` moves it only when it is the one who put it there: it seeds
+    an unset default, repairs one naming a reaped entry, and advances its own
+    earlier seed as newer kernels prove themselves -- but a default a user
     picked is left alone for as long as the entry exists. See
     */var/lib/boot-manager/default-seeded* under FILES.
+
+    The saved default only ever names a kernel that has booted successfully.
+    A tip that has not is set as the loader's one-shot entry instead, so the
+    next boot tries it once and the one after falls back to the saved default
+    if it failed. The one-shot is left unset for a tip whose boot counter is
+    spent, and while a user's own pick is the default.
 
 `mount-modules`
 :   Serve the running kernel's modules at */lib/modules/\<kver\>*. `update`
@@ -81,6 +87,12 @@ arguments.
     *boot-manager-report-booted.service* unit runs it after
     `boot-complete.target`, which systemd reaches only once boot assessment has
     passed -- see systemd.special(7).
+
+    Once the marker is written the saved default is reconsidered by the same
+    rules `update` applies, so a tip that has just proven itself becomes the
+    default now rather than at the next kernel install. Nothing is copied,
+    reaped or armed as a one-shot. The marker is written first: a failure to
+    update the default still leaves the kernel marked good.
 
 # OPTIONS
 
@@ -152,8 +164,16 @@ arguments.
 
 ## report-booted
 
+`--config` *path*
+:   Configuration file, as for `update`; its *entry_token* names the saved
+    default's entries.
+
 `--state` *dir*
 :   State directory. Defaults to */var/lib/boot-manager*.
+
+`--usr` *dir*
+:   Kernel source directory, read for the per-type tips. Defaults to
+    */usr/lib/kernels*.
 
 # EXIT STATUS
 

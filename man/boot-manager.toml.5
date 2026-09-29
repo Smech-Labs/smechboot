@@ -78,7 +78,10 @@ not\-yet\-booted update)\. \f[CR]0\f[R] keeps only the mandatory set\. Default: 
 systemd\-boot boot\-counting attempts stamped into a new kernel's entry
 filename, as \f[I]<token>\-<kver>+<tries>\.conf\f[R]\. systemd\-boot spends one per
 attempt by renaming the file, and a kernel that never reaches
-\f[I]boot\-complete\.target\f[R] within them is demoted in the menu automatically\.
+\f[I]boot\-complete\.target\f[R] within them is sorted to the end of the menu\. The
+count also bounds how often \f[CR]update\f[R] arms an unproven tip as the one\-shot
+entry: a spent counter is not armed again\. It does not demote a saved
+default, which is why \f[CR]boot\-manager\f[R] never saves an unproven one\.
 \f[CR]0\f[R] disables counting and writes the plain name: the right setting for a
 boot loader that does not implement it, which today is every loader except
 systemd\-boot\. Success markers do not depend on this either way \-\- they are

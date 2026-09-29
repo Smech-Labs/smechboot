@@ -85,9 +85,15 @@ hypervisor console. Every one of these is implemented:
   boots perfectly well and eventually demotes it. The success marker lives on
   the root filesystem and is durable, so `ensure` redoes the rename for any
   kernel the journal vouches for.
-- **The saved default is never clobbered.** `default @saved` means a user's
-  interactive menu pick lives in firmware; boot-manager only seeds it when unset
-  or repairs it when the entry it named has been reaped.
+- **The saved default is never clobbered.** A user's `d` at the menu lands in
+  `LoaderEntryDefault`, the same variable boot-manager seeds; a default that
+  does not match boot-manager's own record is left alone until the entry it
+  names is reaped.
+- **The saved default never names an unproven kernel.** systemd-boot boots the
+  saved default even after its boot counter is spent, so a default on a kernel
+  that panics loops the machine. The default follows only kernels that have
+  booted; a new tip is tried through the one-shot entry, which falls back to
+  the saved default by itself when the tip fails (DESIGN.md 6.3).
 
 The failure worth naming, because it happened: if `report-booted` never runs,
 nothing is ever marked good, the keep-set collapses to running-plus-tip, and an

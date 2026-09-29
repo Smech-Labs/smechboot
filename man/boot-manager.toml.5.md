@@ -78,7 +78,10 @@ loudly rather than silently drop a setting.
 :   systemd-boot boot-counting attempts stamped into a new kernel's entry
     filename, as *\<token\>-\<kver\>+\<tries\>.conf*. systemd-boot spends one per
     attempt by renaming the file, and a kernel that never reaches
-    *boot-complete.target* within them is demoted in the menu automatically.
+    *boot-complete.target* within them is sorted to the end of the menu. The
+    count also bounds how often `update` arms an unproven tip as the one-shot
+    entry: a spent counter is not armed again. It does not demote a saved
+    default, which is why `boot-manager` never saves an unproven one.
     `0` disables counting and writes the plain name: the right setting for a
     boot loader that does not implement it, which today is every loader except
     systemd-boot. Success markers do not depend on this either way -- they are

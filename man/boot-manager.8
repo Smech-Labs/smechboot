@@ -53,13 +53,19 @@ express\.
 Reaping is refused outright when the running kernel cannot be determined: the
 keep\-set is still ensured, nothing is removed, and the report says so\.
 .IP
-The pass also keeps the loader's saved default current\. Under
-\f[I]default @saved\f[R] the default boot entry is firmware state that a user can
-set from the menu, so \f[CR]boot\-manager\f[R] moves it only when it is the one who
-put it there: it seeds an unset default, repairs one naming a reaped entry,
-and advances its own earlier seed as the tip moves \-\- but a default a user
+The pass also keeps the loader's saved default current\. The saved default
+is firmware state that a user can also set from the menu (the \f[CR]d\f[R] key), so
+\f[CR]boot\-manager\f[R] moves it only when it is the one who put it there: it seeds
+an unset default, repairs one naming a reaped entry, and advances its own
+earlier seed as newer kernels prove themselves \-\- but a default a user
 picked is left alone for as long as the entry exists\. See
 \f[I]/var/lib/boot\-manager/default\-seeded\f[R] under FILES\.
+.IP
+The saved default only ever names a kernel that has booted successfully\.
+A tip that has not is set as the loader's one\-shot entry instead, so the
+next boot tries it once and the one after falls back to the saved default
+if it failed\. The one\-shot is left unset for a tip whose boot counter is
+spent, and while a user's own pick is the default\.
 .TP
 \f[B]\f[CB]mount\-modules\f[B]\f[R]
 Serve the running kernel's modules at \f[I]/lib/modules/<kver>\f[R]\. \f[CR]update\f[R]
@@ -75,6 +81,12 @@ must be recorded only after the boot is assessed good\. The
 \f[I]boot\-manager\-report\-booted\.service\f[R] unit runs it after
 \f[CR]boot\-complete\.target\f[R], which systemd reaches only once boot assessment has
 passed \-\- see systemd\.special(7)\.
+.IP
+Once the marker is written the saved default is reconsidered by the same
+rules \f[CR]update\f[R] applies, so a tip that has just proven itself becomes the
+default now rather than at the next kernel install\. Nothing is copied,
+reaped or armed as a one\-shot\. The marker is written first: a failure to
+update the default still leaves the kernel marked good\.
 
 .SH "OPTIONS"
 
@@ -146,8 +158,16 @@ Where the module tree is served\. Defaults to \f[I]/lib/modules\f[R]\.
 
 .SS "report\-booted"
 .TP
+\f[B]\f[CB]\-\-config\f[B] \f[BI]path\f[B]\f[R]
+Configuration file, as for \f[CR]update\f[R]; its \f[I]entry_token\f[R] names the saved
+default's entries\.
+.TP
 \f[B]\f[CB]\-\-state\f[B] \f[BI]dir\f[B]\f[R]
 State directory\. Defaults to \f[I]/var/lib/boot\-manager\f[R]\.
+.TP
+\f[B]\f[CB]\-\-usr\f[B] \f[BI]dir\f[B]\f[R]
+Kernel source directory, read for the per\-type tips\. Defaults to
+\f[I]/usr/lib/kernels\f[R]\.
 
 .SH "EXIT STATUS"
 .TP
