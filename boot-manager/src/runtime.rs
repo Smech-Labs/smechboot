@@ -61,14 +61,3 @@ where
     mounter.bind(&source, &target)?;
     Ok(MountReport { kver: kver.to_string(), target, mounted: true })
 }
-
-/// The running `uname -r`, read from `/proc/sys/kernel/osrelease`.
-pub fn running_kver(osrelease: &Path) -> Result<String, Error> {
-    let raw = std::fs::read_to_string(osrelease)
-        .map_err(|e| Error::Store(format!("read {}: {e}", osrelease.display())))?;
-    let kver = raw.trim();
-    if kver.is_empty() {
-        return Err(Error::RunningKernelUnknown);
-    }
-    Ok(kver.to_string())
-}

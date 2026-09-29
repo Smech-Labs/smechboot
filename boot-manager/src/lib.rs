@@ -49,12 +49,10 @@ pub use policy::{
     choose_default, choose_trial, compute_keep_set, DefaultChoice, Keep, KeepDecision,
     KeepReason, RetentionConfig, Saved, SavedDefault, SeedReason,
 };
-pub use runtime::{mount_running_modules, running_kver, MountReport, MODULES_ROOT, OSRELEASE};
+pub use runtime::{mount_running_modules, MountReport, MODULES_ROOT, OSRELEASE};
 
 #[derive(Debug)]
 pub enum Error {
-    /// The running kernel could not be determined, so GC is refused outright.
-    RunningKernelUnknown,
     Store(String),
     Esp(String),
     /// The firmware's EFI variables are out of reach, so the saved default
@@ -67,7 +65,6 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::RunningKernelUnknown => write!(f, "running kernel unknown; refusing GC"),
             Error::Store(m) => write!(f, "store: {m}"),
             Error::Esp(m) => write!(f, "esp: {m}"),
             Error::EfiVarsUnavailable(m) => write!(f, "esp: EFI variables unavailable: {m}"),

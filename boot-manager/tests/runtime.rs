@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use boot_manager::kernel::Kernel;
 use boot_manager::store::{KernelArtifacts, KernelCache};
-use boot_manager::{mount_running_modules, running_kver, Error, MemoryMounter};
+use boot_manager::{mount_running_modules, Error, MemoryMounter};
 
 mod common;
 use common::tempdir;
@@ -99,20 +99,4 @@ fn an_uncached_running_kernel_is_an_error() {
     let err = mount_running_modules(&mut cache, &mut mounter, "9.9.9-ghost", &root);
     assert!(err.is_err());
     assert!(mounter.ops.is_empty(), "nothing should have been mounted");
-}
-
-#[test]
-fn running_kver_trims_the_osrelease_newline() {
-    let tmp = tempdir().unwrap();
-    let f = tmp.path().join("osrelease");
-    std::fs::write(&f, "7.1.5-stable\n").unwrap();
-    assert_eq!(running_kver(&f).unwrap(), "7.1.5-stable");
-}
-
-#[test]
-fn an_empty_osrelease_is_an_unknown_running_kernel() {
-    let tmp = tempdir().unwrap();
-    let f = tmp.path().join("osrelease");
-    std::fs::write(&f, "\n").unwrap();
-    assert!(matches!(running_kver(&f), Err(Error::RunningKernelUnknown)));
 }

@@ -25,10 +25,10 @@ use boot_manager::var_journal::RunningSource;
 use boot_manager::vlog;
 use boot_manager::manager::list_or_none;
 use boot_manager::{
-    mount_running_modules, running_kver, CommandGenerator, EfiVarEntryDefault,
+    mount_running_modules, CommandGenerator, EfiVarEntryDefault,
     HostInitrd, InitrdBackend, Manager, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
     SystemdBootConfig, SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
-    OSRELEASE, VERSION,
+    VERSION,
 };
 
 const DEFAULT_STATE: &str = "/var/lib/boot-manager";
@@ -135,7 +135,10 @@ fn run_mount_modules(args: &[String]) -> Result<String, String> {
         }
     }
 
-    let kver = running_kver(Path::new(OSRELEASE)).map_err(|e| e.to_string())?;
+    let kver = VarJournal::new(&state)
+        .running_kver()
+        .map_err(|e| e.to_string())?
+        .ok_or("running kernel unknown")?;
     vlog!("boot-manager {VERSION}");
     vlog!("state: {state}, running: {kver}");
     let mut cache = VarKernelCache::new(state, SystemMounter::default());

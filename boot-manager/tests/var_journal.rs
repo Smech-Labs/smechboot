@@ -40,6 +40,12 @@ fn running_kver_is_none_when_source_missing_or_absent() {
         .with_running(RunningSource::Proc(dir.path().join("does-not-exist")));
     assert_eq!(missing.running_kver().unwrap(), None);
 
+    // An empty osrelease names no kernel.
+    let osrelease = dir.path().join("osrelease");
+    std::fs::write(&osrelease, "\n").unwrap();
+    let empty = VarJournal::new(dir.path()).with_running(RunningSource::Proc(osrelease));
+    assert_eq!(empty.running_kver().unwrap(), None);
+
     // Build-time/compose pass -> explicitly None.
     let absent = VarJournal::new(dir.path()).with_running(RunningSource::Absent);
     assert_eq!(absent.running_kver().unwrap(), None);
