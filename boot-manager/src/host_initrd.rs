@@ -171,9 +171,9 @@ impl Generator for CommandGenerator {
         let status = Command::new(prog)
             .args(rest)
             .status()
-            .map_err(|e| Error::Initrd(format!("spawn {prog}: {e}")))?;
+            .map_err(|e| Error::Initrd(format!("spawn {}: {e}", argv.join(" "))))?;
         if !status.success() {
-            return Err(Error::Initrd(format!("generator {prog} failed: {status}")));
+            return Err(Error::Initrd(format!("generator `{}` failed: {status}", argv.join(" "))));
         }
         Ok(())
     }

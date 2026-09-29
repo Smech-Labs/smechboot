@@ -268,7 +268,9 @@ fn a_failed_extraction_leaves_no_vmlinuz() {
     let target = dir.path().join("image");
 
     let mut m = ExtractMounter::default().with_extractor(&stub);
-    assert!(m.mount_erofs(Path::new("/nonexistent.erofs"), &target).is_err());
+    let err = m.mount_erofs(Path::new("/nonexistent.erofs"), &target).unwrap_err().to_string();
+    // The error names the whole command, not just the program.
+    assert!(err.contains("--path=/vmlinuz") && err.contains("/nonexistent.erofs"), "{err}");
 
     assert!(!m.is_mounted(&target).unwrap());
     let left: Vec<_> = fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name()).collect();

@@ -393,9 +393,9 @@ impl SystemMounter {
 
 fn run(cmd: &mut Command) -> Result<(), Error> {
     vlog!("exec {}", cmdline(cmd));
-    let status = cmd.status().map_err(|e| Error::Store(format!("spawn {:?}: {e}", cmd.get_program())))?;
+    let status = cmd.status().map_err(|e| Error::Store(format!("spawn {}: {e}", cmdline(cmd))))?;
     if !status.success() {
-        return Err(Error::Store(format!("{:?} failed: {status}", cmd.get_program())));
+        return Err(Error::Store(format!("{} failed: {status}", cmdline(cmd))));
     }
     Ok(())
 }

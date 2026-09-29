@@ -202,3 +202,17 @@ fn a_stray_directory_in_the_cache_is_left_alone() {
 
     assert!(stray.is_dir());
 }
+
+/// A generator failure names the substituted command, so an operator can rerun
+/// it by hand.
+#[test]
+fn a_failing_generator_command_is_named_in_the_error() {
+    use boot_manager::host_initrd::CommandGenerator;
+    let spawn = CommandGenerator.generate(&["/nonexistent/gen".into(), "--kver".into(), "7.1.3".into()], Path::new("/x"));
+    let err = spawn.unwrap_err().to_string();
+    assert!(err.contains("/nonexistent/gen --kver 7.1.3"), "{err}");
+
+    let fail = CommandGenerator.generate(&["false".into(), "7.1.3-stable".into()], Path::new("/x"));
+    let err = fail.unwrap_err().to_string();
+    assert!(err.contains("false 7.1.3-stable"), "{err}");
+}
