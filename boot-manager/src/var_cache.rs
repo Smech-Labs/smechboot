@@ -661,61 +661,48 @@ impl MounterBackend {
     }
 }
 
+impl MounterBackend {
+    fn inner(&self) -> &dyn Mounter {
+        match self {
+            MounterBackend::System(m) => m,
+            MounterBackend::Extract(m) => m,
+            MounterBackend::Fallback(m) => m,
+        }
+    }
+
+    fn inner_mut(&mut self) -> &mut dyn Mounter {
+        match self {
+            MounterBackend::System(m) => m,
+            MounterBackend::Extract(m) => m,
+            MounterBackend::Fallback(m) => m,
+        }
+    }
+}
+
 impl Mounter for MounterBackend {
     fn mount_erofs(&mut self, image: &Path, target: &Path) -> Result<(), Error> {
-        match self {
-            MounterBackend::System(m) => m.mount_erofs(image, target),
-            MounterBackend::Extract(m) => m.mount_erofs(image, target),
-            MounterBackend::Fallback(m) => m.mount_erofs(image, target),
-        }
+        self.inner_mut().mount_erofs(image, target)
     }
     fn mount_overlay(&mut self, lower: &Path, upper: &Path, work: &Path, target: &Path) -> Result<(), Error> {
-        match self {
-            MounterBackend::System(m) => m.mount_overlay(lower, upper, work, target),
-            MounterBackend::Extract(m) => m.mount_overlay(lower, upper, work, target),
-            MounterBackend::Fallback(m) => m.mount_overlay(lower, upper, work, target),
-        }
+        self.inner_mut().mount_overlay(lower, upper, work, target)
     }
     fn bind(&mut self, source: &Path, target: &Path) -> Result<(), Error> {
-        match self {
-            MounterBackend::System(m) => m.bind(source, target),
-            MounterBackend::Extract(m) => m.bind(source, target),
-            MounterBackend::Fallback(m) => m.bind(source, target),
-        }
+        self.inner_mut().bind(source, target)
     }
     fn unmount(&mut self, target: &Path) -> Result<(), Error> {
-        match self {
-            MounterBackend::System(m) => m.unmount(target),
-            MounterBackend::Extract(m) => m.unmount(target),
-            MounterBackend::Fallback(m) => m.unmount(target),
-        }
+        self.inner_mut().unmount(target)
     }
     fn is_mounted(&self, target: &Path) -> Result<bool, Error> {
-        match self {
-            MounterBackend::System(m) => m.is_mounted(target),
-            MounterBackend::Extract(m) => m.is_mounted(target),
-            MounterBackend::Fallback(m) => m.is_mounted(target),
-        }
+        self.inner().is_mounted(target)
     }
     fn upper_supported(&self, dir: &Path) -> Result<bool, Error> {
-        match self {
-            MounterBackend::System(m) => m.upper_supported(dir),
-            MounterBackend::Extract(m) => m.upper_supported(dir),
-            MounterBackend::Fallback(m) => m.upper_supported(dir),
-        }
+        self.inner().upper_supported(dir)
     }
     fn mount_tmpfs(&mut self, target: &Path) -> Result<(), Error> {
-        match self {
-            MounterBackend::System(m) => m.mount_tmpfs(target),
-            MounterBackend::Extract(m) => m.mount_tmpfs(target),
-            MounterBackend::Fallback(m) => m.mount_tmpfs(target),
-        }
+        self.inner_mut().mount_tmpfs(target)
     }
     fn fallbacks(&self) -> Vec<PathBuf> {
-        match self {
-            MounterBackend::Fallback(m) => m.fallbacks(),
-            MounterBackend::System(_) | MounterBackend::Extract(_) => Vec::new(),
-        }
+        self.inner().fallbacks()
     }
 }
 
