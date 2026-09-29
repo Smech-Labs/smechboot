@@ -1,19 +1,6 @@
-//! Serving the running kernel's modules at boot.
-//!
-//! `update` materializes every kept kernel -- image mounted read-only, writable
-//! overlay stacked over its `lib/modules/<kver>` -- but those mounts live in the
-//! kernel's mount table, not on disk, so a reboot takes them with it. Without
-//! something to re-establish them, `/lib/modules/<kver>` on a freshly booted
-//! system is empty and every `modprobe`, every udev `MODALIAS` hotplug, and
-//! every `request_module` from the kernel itself fails. That is why the urlinux
-//! kernel package still ships a loose `/usr/lib/modules/<kver>` alongside the
-//! contract's erofs -- a violation kept alive purely by this gap.
-//!
-//! [`mount_running_modules`] closes it: materialize the *running* kernel from
-//! the cache, then bind the merged tree onto `/lib/modules/<kver>` where
-//! everything looks for it. Idempotent, so re-running it is free, and it never
-//! touches a kernel other than the one that is actually running -- the rest of
-//! the keep-set is `update`'s business.
+//! Serving the running kernel's modules at boot: `update`'s mounts do not
+//! survive a reboot, and without them `/lib/modules/<kver>` is empty and
+//! modprobe, udev hotplug and request_module fail (DESIGN.md section 9).
 
 use std::path::{Path, PathBuf};
 

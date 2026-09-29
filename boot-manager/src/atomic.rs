@@ -1,13 +1,7 @@
-//! Atomic file writes: stage into a same-directory temp, fsync it, rename over
-//! the target, then fsync the parent. A crash leaves either the old file or the
-//! whole new one, never a torn one -- which is what the boot-critical ESP files,
-//! the cached images and the journal success markers `update` depends on
-//! actually need: every one of them is trusted as complete once it exists. `tempfile` gave none of these guarantees for free
-//! (`persist` does not fsync), so we use rustix directly, mirroring ca-trust.
-//!
-//! Transient names are process-unique (pid + nanos + counter), no RNG: the
-//! target path -- not the temp name -- is the system of record, so the temp only
-//! has to avoid colliding with concurrent runs and crash leftovers.
+//! Atomic file writes: stage beside the target, fsync, rename, fsync the parent,
+//! so a crash leaves the old file or the whole new one -- every ESP, cache and
+//! journal file is trusted as complete once it exists. rustix rather than
+//! tempfile, whose `persist` does not fsync.
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};

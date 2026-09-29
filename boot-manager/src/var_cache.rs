@@ -413,35 +413,9 @@ fn cmdline(cmd: &Command) -> String {
 
 // --- compose-time extract backend -------------------------------------------
 
-/// [`Mounter`] for a build-time `update`, where mounting is unavailable.
-///
-/// An image builder composes a root filesystem as an unprivileged user (urlinux
-/// runs its composer inside a user namespace), and `mount -t erofs -o loop`
-/// needs real privilege: loop devices and erofs are not among the filesystem
-/// types a user namespace may mount. So the compose pass reads what it needs
-/// OUT of the image with `fsck.erofs --extract` instead. `docs/DESIGN.md`
-/// section 9 anticipates exactly this ("reading `vmlinuz` out of an image may
-/// need an unprivileged erofs extractor rather than a mount").
-///
-/// **By default this materializes less than a mount does, deliberately.** It
-/// extracts `vmlinuz` and nothing else, because that is all the ESP write
-/// consumes; a full extraction would unpack the entire depmod'd module tree into
-/// the image being built, duplicating -- uncompressed -- the `image.erofs`
-/// sitting beside it. The module overlay is not assembled at all: there is no
-/// running kernel to serve modules to, and `mount-modules` establishes the real
-/// mount on the first boot.
-///
-/// The consequence is that a compose-time `update` promises a *bootable menu*,
-/// not a fully resident cache. That is the correct division: the entry points
-/// at a kernel whose bytes are on the ESP, and the cache completes itself when
-/// the system first runs. Do not use this backend on a live system, except as
-/// the fallback half of [`FallbackMounter`].
-///
-/// [`ExtractMounter::with_modules`] is the exception, for an initrd tier that
-/// reads modules: the module tree is extracted into the overlay's mount point
-/// so a generator finds a real tree there, and removed again when the backend
-/// is dropped -- the extraction stands in for a mount, so it goes away like
-/// one, instead of shadowing the real overlay on the first boot.
+/// [`Mounter`] for a compose-time `update`: an unprivileged composer cannot
+/// loop-mount erofs, so `vmlinuz` (and, [`ExtractMounter::with_modules`], the
+/// module tree) is read out with fsck.erofs instead (DESIGN.md section 9).
 /// Not `Clone`: a copy's drop would remove module trees the original still
 /// serves.
 #[derive(Debug)]
@@ -585,23 +559,11 @@ impl Drop for ExtractMounter {
 
 // --- live fallback backend --------------------------------------------------
 
-/// [`Mounter`] for a live `update` whose running kernel may not be able to read
-/// every image it keeps.
-///
-/// An image packed with a compressor the running kernel was built without -- a
-/// zstd kernel image arriving on a host still running a kernel that lacks
-/// `EROFS_FS_ZIP_ZSTD` -- fails to loop-mount. Left there, that aborts the whole
-/// pass, the new kernel never reaches the menu, and the host is stranded on a
-/// kernel that can never read the image it needs. So a refused mount falls back
-/// to [`ExtractMounter`]: `fsck.erofs` carries its own decompressors and reads
-/// `vmlinuz` out, and no overlay is stacked over the module tree that was never
-/// read. The entry is bootable, and `mount-modules` mounts the image for real
-/// once that kernel is the one running.
-///
-/// `is_mounted` answers from the primary alone, so every later pass retries the
-/// real mount and the cache completes itself as soon as the running kernel can
-/// read the image. Only sound with an initrd tier that reads no modules; see
-/// [`MounterBackend::live`].
+/// [`Mounter`] for a live `update`: a refused mount (an image the running kernel
+/// cannot decompress) reads `vmlinuz` out instead, so the new kernel still
+/// reaches the menu; `is_mounted` stays the primary's, so later passes retry
+/// the real mount (DESIGN.md section 9). Only sound with an initrd tier that
+/// reads no modules; see [`MounterBackend::live`].
 #[derive(Debug)]
 pub struct FallbackMounter<P: Mounter> {
     primary: P,

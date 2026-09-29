@@ -199,29 +199,11 @@ fn running_tip<'d, 'a>(decision: &'d KeepDecision<'a>, ktype: &str) -> Option<&'
         .find(|kp| kp.kernel.ktype == ktype && kp.reasons.contains(&KeepReason::Tip))
 }
 
-/// Choose the saved default entry.
-///
-/// Two writers share one firmware variable: a deliberate menu pick (systemd-boot
-/// `d`) and boot-manager's own seed. The value alone cannot say which wrote it,
-/// so [`SavedDefault::seeded`] is the tie-breaker -- the kver recorded when
-/// boot-manager last set it. Equal means the pick is still ours and may move;
-/// different means a human moved it, and it is then left alone until the entry
-/// it names is reaped. A pick outside our token is never ours, and is left
-/// alone for good: whether that entry still exists is not ours to judge.
-///
-/// An absent record reads as ours: it predates the record, and every such value
-/// was seeded by boot-manager, which until then was the only writer in the
-/// ordinary flow. The alternative -- freezing every existing install on the
-/// kernel it happened to be seeded with -- is the failure this rule exists to
-/// undo. A deliberate pick made before the record survives one pass at most,
-/// and re-pinning it makes it stick for good.
-///
-/// Whatever it seeds is the *proven pick* of the running kernel's type: the tip
-/// once it has booted, else the newest kernel of the type that has, else the
-/// tip. systemd-boot boots a saved default even after its boot counter is
-/// spent, so a default on an unproven kernel has no fallback; the tip gets its
-/// first boot through [`choose_trial`] instead. Seeding the running type keeps
-/// a repair from moving the user off the flavor they are on.
+/// Choose the saved default entry (DESIGN.md section 6.3). A pick is ours when
+/// it matches [`SavedDefault::seeded`] or no record exists; only ours moves, and
+/// only onto the running type's proven pick -- the tip once booted, else its
+/// last-good, else the tip -- because systemd-boot boots a saved default even
+/// after its boot counter is spent.
 pub fn choose_default<'a>(
     decision: &KeepDecision<'a>,
     ktype: &str,
@@ -252,14 +234,9 @@ pub fn choose_default<'a>(
     }
 }
 
-/// The kernel to boot once through the loader's one-shot entry, if any: the
-/// running type's tip, while it has yet to boot and the saved default is ours
-/// but names another kernel.
-///
-/// A default that is not ours is a user's pin, and a one-shot would override
-/// it. A tip that is already running is mid-trial, and arming it again would
-/// only spend another boot-counting try. Whether the loader still has a try to
-/// spend is the ESP's to say, not policy's.
+/// The unbooted tip to boot once through the loader's one-shot entry, while the
+/// saved default is ours and names another kernel. Not when the tip is already
+/// running: arming it again would only spend another boot-counting try.
 pub fn choose_trial<'a>(
     decision: &KeepDecision<'a>,
     ktype: &str,

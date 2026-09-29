@@ -340,12 +340,15 @@ streaming copy and N bounds real disk use. Either way the same X cap applies.
 - FHS reaper coordination: on a stock RPM system dnf already reaps kernels via
   `installonly_limit`, so boot-manager's keep-set and dnf's limit are two reapers
   over the same set. They must not fight (section 10).
-- Runtime mount plumbing for `/lib/modules/<kver>`: how the erofs+overlay mount
-  (section 4) is established and ordered -- a systemd `.mount`/generator per kept
-  kernel, ordered after `var.mount` and before anything needing late modules, and
-  how it composes for the running kernel specifically. (The model -- read-only
-  erofs lower + writable overlay upper, owned by the cache -- is settled, section
-  4; only the unit/generator plumbing is open.)
+- ~~Runtime mount plumbing for `/lib/modules/<kver>`~~ **settled.** `update`'s
+  materialization is a set of mounts, and a reboot drops them: without
+  something to re-establish them, `/lib/modules/<kver>` on a fresh boot is
+  empty and every `modprobe`, udev `MODALIAS` hotplug and in-kernel
+  `request_module` fails. `boot-manager mount-modules`, from
+  `boot-manager-modules.service`, materializes the *running* kernel alone from
+  the cache and binds the merged tree onto `/lib/modules/<kver>`, once per
+  boot, after the mount carrying the state directory and before udev coldplug
+  and modules-load. The rest of the keep-set stays `update`'s business.
 - ~~Compose-time materialization~~ **settled 2026-08-03.** At a build-time
   `update` (running kernel absent) loop-mounting is unavailable -- an image
   builder composes unprivileged, and neither loop devices nor erofs are mountable
