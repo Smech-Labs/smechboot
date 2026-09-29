@@ -201,7 +201,9 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
              {initrd_line}\
              options    {cmdline}\n",
             ktype = kernel.ktype,
-            cmdline = self.cfg.cmdline,
+            // One line whatever the caller passed: a newline would end
+            // `options` and start keys systemd-boot ignores.
+            cmdline = self.cfg.cmdline.split_whitespace().collect::<Vec<_>>().join(" "),
         )
     }
 

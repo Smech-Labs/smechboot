@@ -639,3 +639,20 @@ fn an_initrd_without_a_recorded_key_is_recopied_once() {
     assert_eq!(fs::read(kdir.join("initrd")).unwrap(), b"FRESH");
     assert_eq!(fs::read_to_string(kdir.join("initrd.key")).unwrap(), "cccc");
 }
+
+/// Whatever the caller passes, the entry gets exactly one `options` line.
+#[test]
+fn a_multi_line_cmdline_becomes_one_options_line() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let config = SystemdBootConfig { cmdline: "quiet\nroot=UUID=abcd  rw\n".to_string(), ..cfg(boot.path()) };
+
+    let mut esp = SystemdBootEsp::new(config, MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    let body = fs::read_to_string(boot.path().join("loader/entries/abcd-6.18.2-stable.conf")).unwrap();
+    assert!(body.ends_with("options    quiet root=UUID=abcd rw\n"), "{body}");
+    assert_eq!(body.lines().count(), 6, "{body}");
+}

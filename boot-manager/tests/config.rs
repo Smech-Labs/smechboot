@@ -1,7 +1,7 @@
 //! The `/etc/boot-manager.toml` parser: a full parse, defaults, and the
 //! validation/typo failures that should stop an `update` before it writes.
 
-use boot_manager::config::{Config, InitrdTier};
+use boot_manager::config::{parse_kernel_cmdline, Config, InitrdTier};
 
 #[test]
 fn parses_a_full_config() {
@@ -122,4 +122,18 @@ fn a_commented_array_keeps_its_elements() {
 fn text_after_a_value_is_an_error() {
     assert!(Config::parse("timeout = 5 6\n").is_err());
     assert!(Config::parse("boot_root = \"/efi\" oops\n").is_err());
+}
+
+/// kernel-install drops `#` lines and joins the rest; a file written for it must
+/// not yield an `options` line missing everything after the first newline.
+#[test]
+fn a_multi_line_kernel_cmdline_is_joined() {
+    let text = "# managed by the installer\nquiet\n  root=UUID=abcd rw  \n\n# end\n";
+    assert_eq!(parse_kernel_cmdline(text).as_deref(), Some("quiet root=UUID=abcd rw"));
+}
+
+#[test]
+fn an_empty_or_comment_only_kernel_cmdline_is_none() {
+    assert_eq!(parse_kernel_cmdline(""), None);
+    assert_eq!(parse_kernel_cmdline("# nothing\n  \n"), None);
 }

@@ -62,8 +62,9 @@ reads \f[I]/etc/machine\-id\f[R] at run time\. No default\.
 .TP
 \f[B]\f[CB]cmdline\f[B] \f[BI]string\f[B]\f[R]
 The kernel command line, emitted as the \f[I]options\f[R] line of every entry
-written\. When unset, \f[CR]update\f[R] reads \f[I]/etc/kernel/cmdline\f[R] at run time\. No
-default\.
+written\. When unset, \f[CR]update\f[R] reads \f[I]/etc/kernel/cmdline\f[R] at run time the
+way kernel\-install(8) does: lines starting with \f[CR]#\f[R] are dropped and the
+rest joined with single spaces\. No default\.
 .TP
 \f[B]\f[CB]timeout\f[B] \f[BI]integer\f[B]\f[R]
 Menu timeout in seconds, written to \f[I]<boot_root>/loader/loader\.conf\f[R]\.

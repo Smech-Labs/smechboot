@@ -62,8 +62,9 @@ loudly rather than silently drop a setting.
 
 `cmdline` *string*
 :   The kernel command line, emitted as the *options* line of every entry
-    written. When unset, `update` reads */etc/kernel/cmdline* at run time. No
-    default.
+    written. When unset, `update` reads */etc/kernel/cmdline* at run time the
+    way kernel-install(8) does: lines starting with `#` are dropped and the
+    rest joined with single spaces. No default.
 
 `timeout` *integer*
 :   Menu timeout in seconds, written to *\<boot_root\>/loader/loader.conf*.

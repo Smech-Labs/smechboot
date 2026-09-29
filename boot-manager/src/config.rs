@@ -180,3 +180,15 @@ fn parse_array(val: &str, n: usize) -> Result<Vec<String>, String> {
     }
     inner.split(',').map(|e| unquote(e.trim(), n)).collect()
 }
+
+/// A kernel command line read from `/etc/kernel/cmdline`, as kernel-install
+/// reads it: `#` lines dropped, the rest joined with single spaces. None when
+/// nothing is left.
+pub fn parse_kernel_cmdline(text: &str) -> Option<String> {
+    let args: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .flat_map(str::split_whitespace)
+        .collect();
+    (!args.is_empty()).then(|| args.join(" "))
+}

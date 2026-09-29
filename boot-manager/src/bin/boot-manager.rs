@@ -16,7 +16,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use boot_manager::config::{Config, InitrdTier};
+use boot_manager::config::{parse_kernel_cmdline, Config, InitrdTier};
 use boot_manager::journal::BootJournal;
 use boot_manager::var_journal::VarJournal;
 use boot_manager::var_journal::RunningSource;
@@ -227,7 +227,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
             live_entry_token(&cfg)?,
             cfg.cmdline
                 .clone()
-                .or_else(|| read_trim("/etc/kernel/cmdline"))
+                .or_else(read_kernel_cmdline)
                 .ok_or("no cmdline in config and /etc/kernel/cmdline is missing or empty")?,
         )
     };
@@ -357,6 +357,10 @@ fn print_report(report: &UpdateReport) {
     if let Some((kver, why)) = &report.trial_unsaved {
         println!("trial:   {kver} not armed ({why})");
     }
+}
+
+fn read_kernel_cmdline() -> Option<String> {
+    parse_kernel_cmdline(&std::fs::read_to_string("/etc/kernel/cmdline").ok()?)
 }
 
 fn read_trim(path: &str) -> Option<String> {
