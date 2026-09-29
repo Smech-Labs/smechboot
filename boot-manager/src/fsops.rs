@@ -12,10 +12,19 @@ pub fn mkdir_p(dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))
 }
 
-pub fn copy(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::copy(src, dst)
-        .map(|_| ())
-        .map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))
+/// Copy `src` to `dst` unless `dst` already holds it. A unique kver pins these
+/// bytes and every copy is published whole, so an existing file of the same
+/// size is the right one; a different size is a copy torn before copies were
+/// atomic, and is redone.
+pub fn copy_if_absent(src: &Path, dst: &Path) -> Result<(), String> {
+    let src_len = fs::metadata(src).map_err(|e| format!("stat {}: {e}", src.display()))?.len();
+    if fs::metadata(dst).is_ok_and(|m| m.len() == src_len) {
+        crate::vlog!("{} is already there", dst.display());
+        return Ok(());
+    }
+    crate::vlog!("copy {} -> {}", src.display(), dst.display());
+    let copied = fs::File::open(src).and_then(|mut f| crate::atomic::write_from(dst, &mut f));
+    copied.map_err(|e| format!("copy {} -> {}: {e}", src.display(), dst.display()))
 }
 
 /// Write only when the contents differ, honoring the "writes on change" rule.

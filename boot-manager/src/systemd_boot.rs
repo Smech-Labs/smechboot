@@ -16,10 +16,9 @@
 //! ```
 //!
 //! A unique kver (distinct `CONFIG_LOCALVERSION` per type) pins one kernel's
-//! bytes, so a `$BOOT/<token>/<kver>/` directory that already exists holds
-//! exactly the right `vmlinuz`/`initrd` -- existence is sufficient to skip a
-//! recopy. That is what makes `ensure` cheap and idempotent without hashing tens
-//! of MB each pass.
+//! bytes and every copy is published whole, so a `linux` already on `$BOOT` at
+//! the source's size is the right one. That is what makes `ensure` cheap and
+//! idempotent without hashing tens of MB each pass.
 //!
 //! The saved default (`LoaderEntryDefault`) and the one-shot entry
 //! (`LoaderEntryOneShot`) are firmware state, not `$BOOT` files, so they sit
@@ -232,10 +231,10 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
         let dir = self.kernel_dir(kver);
         fsops::mkdir_p(&dir).map_err(Error::Esp)?;
 
-        copy_if_absent(vmlinuz, &dir.join("linux"))?;
+        fsops::copy_if_absent(vmlinuz, &dir.join("linux")).map_err(Error::Esp)?;
         let dst_initrd = dir.join("initrd");
         match initrd {
-            Some(art) => copy_if_absent(&art.path, &dst_initrd)?,
+            Some(art) => fsops::copy_if_absent(&art.path, &dst_initrd).map_err(Error::Esp)?,
             // No-initrd tier: clear a copy left by a prior tiered config so the
             // entry never points at a dead file.
             None => {
@@ -452,15 +451,4 @@ fn tries_left(stem: &str) -> Option<u32> {
         return None;
     }
     counter.split('-').next()?.parse().ok()
-}
-
-/// Copy onto `$BOOT` only when the destination is absent: a unique kver pins
-/// this kernel's bytes, so an existing file is already the right one.
-fn copy_if_absent(src: &Path, dst: &Path) -> Result<(), Error> {
-    if dst.exists() {
-        vlog!("esp: {} is already there", dst.display());
-        return Ok(());
-    }
-    vlog!("esp: copy {} -> {}", src.display(), dst.display());
-    fsops::copy(src, dst).map_err(Error::Esp)
 }

@@ -249,3 +249,28 @@ fn kmoddir_is_shaped_for_dracut_and_reaches_the_tree() {
         "relative, so it resolves under a sysroot and on the booted system alike"
     );
 }
+
+/// An extractor that writes part of vmlinuz and then fails must leave nothing
+/// the next pass would take as extracted: is_mounted trusts a vmlinuz that
+/// exists.
+#[test]
+fn a_failed_extraction_leaves_no_vmlinuz() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let stub = dir.path().join("fsck.erofs");
+    fs::write(
+        &stub,
+        "#!/bin/sh\nfor a in \"$@\"; do case $a in --extract=*) out=${a#--extract=};; esac; done\n\
+         printf PART > \"$out\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let target = dir.path().join("image");
+
+    let mut m = ExtractMounter::default().with_extractor(&stub);
+    assert!(m.mount_erofs(Path::new("/nonexistent.erofs"), &target).is_err());
+
+    assert!(!m.is_mounted(&target).unwrap());
+    let left: Vec<_> = fs::read_dir(&target).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}

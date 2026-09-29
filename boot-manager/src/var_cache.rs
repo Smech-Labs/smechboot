@@ -194,9 +194,9 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         valid_kver(kver)?;
         mkdir_p(&self.kdir(kver))?;
 
-        copy_if_absent(&from.image, &self.image_erofs(kver))?;
+        fsops::copy_if_absent(&from.image, &self.image_erofs(kver)).map_err(Error::Store)?;
         if let Some(devel) = &from.devel {
-            copy_if_absent(devel, &self.devel_erofs(kver))?;
+            fsops::copy_if_absent(devel, &self.devel_erofs(kver)).map_err(Error::Store)?;
         }
         // Persist metadata so list()/reap work without /usr, which an upgrade
         // may already have reaped.
@@ -491,14 +491,25 @@ impl ExtractMounter {
 impl Mounter for ExtractMounter {
     fn mount_erofs(&mut self, image: &Path, target: &Path) -> Result<(), Error> {
         mkdir_p(target)?;
-        self.extract(image, Path::new(IMAGE_VMLINUZ), &target.join(IMAGE_VMLINUZ))?;
-        if !target.join(IMAGE_VMLINUZ).exists() {
-            return Err(Error::Store(format!(
-                "{} extracted no vmlinuz from {}",
-                self.extractor.display(),
-                image.display()
-            )));
+        // Staged and renamed: is_mounted trusts a vmlinuz that exists.
+        let vmlinuz = target.join(IMAGE_VMLINUZ);
+        let tmp = crate::atomic::staging_path(&vmlinuz, false)
+            .map_err(|e| Error::Store(format!("stage {}: {e}", vmlinuz.display())))?;
+        let extracted = self.extract(image, Path::new(IMAGE_VMLINUZ), &tmp).and_then(|()| {
+            if !tmp.exists() {
+                return Err(Error::Store(format!(
+                    "{} extracted no vmlinuz from {}",
+                    self.extractor.display(),
+                    image.display()
+                )));
+            }
+            crate::atomic::publish(&tmp, &vmlinuz)
+                .map_err(|e| Error::Store(format!("publish {}: {e}", vmlinuz.display())))
+        });
+        if extracted.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
+        extracted?;
         self.images.insert(target.to_path_buf(), image.to_path_buf());
         Ok(())
     }
@@ -819,19 +830,6 @@ fn mkdir_p(dir: &Path) -> Result<(), Error> {
     fsops::mkdir_p(dir).map_err(Error::Store)
 }
 
-/// Copy only when the destination is absent. A unique kver pins the bytes, so an
-/// existing copy is the right copy -- which is what makes `import` cheap and
-/// idempotent. (A same-fs backend may later reflink here; a plain byte-copy is
-/// the always-correct baseline.)
-fn copy_if_absent(src: &Path, dst: &Path) -> Result<(), Error> {
-    if dst.exists() {
-        vlog!("copy skipped, {} is already there", dst.display());
-        return Ok(());
-    }
-    vlog!("copy {} -> {}", src.display(), dst.display());
-    fsops::copy(src, dst).map_err(Error::Store)
-}
-
 fn valid_kver(kver: &str) -> Result<(), Error> {
     kernel::valid_kver(kver).map_err(Error::Store)
 }
@@ -848,11 +846,7 @@ fn link_kmoddir(link: &Path) -> Result<(), Error> {
     if let Some(parent) = link.parent() {
         mkdir_p(parent)?;
     }
-    match fs::remove_file(link) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(Error::Store(format!("rm {}: {e}", link.display()))),
-    }
+    fsops::remove_file_idem(link).map_err(Error::Store)?;
     vlog!("ln -s {KMODDIR_TARGET} {}", link.display());
     std::os::unix::fs::symlink(KMODDIR_TARGET, link)
         .map_err(|e| Error::Store(format!("symlink {}: {e}", link.display())))

@@ -557,3 +557,37 @@ fn a_kernel_with_no_entry_is_not_armed() {
     assert!(!esp.arm_trial(&Kernel::new("6.18.2-stable", "stable", 2)).unwrap());
     assert_eq!(vars.0.borrow().oneshot, None);
 }
+
+/// A kernel copy torn before copies were atomic is shorter than the cached one;
+/// ensure redoes it instead of pointing the entry at it forever.
+#[test]
+fn ensure_redoes_a_torn_kernel_copy() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    write(&boot.path().join("abcd/6.18.2-stable/linux"), b"VML");
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    assert_eq!(fs::read(boot.path().join("abcd/6.18.2-stable/linux")).unwrap(), b"VMLINUZ");
+}
+
+/// ENOSPC or an unreadable source mid-copy leaves no `linux` for the next pass
+/// to mistake for a whole one, and no staging temp.
+#[test]
+fn a_failed_kernel_copy_leaves_nothing_behind() {
+    let boot = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    assert!(esp.ensure(&k, Path::new("/nonexistent/vmlinuz"), None).is_err());
+
+    let left: Vec<_> = fs::read_dir(boot.path().join("abcd/6.18.2-stable"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}

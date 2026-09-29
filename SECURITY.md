@@ -77,8 +77,11 @@ hypervisor console. Every one of these is implemented:
   should fail loudly, not silently drop a setting.
 - **Boot-critical files are written atomically**: staged in the same directory,
   fsynced, renamed over the target, parent directory fsynced. `loader.conf`, the
-  BLS entries and the success markers can be stale or new after a crash, never
-  torn. On FAT that rename is the strongest primitive available.
+  BLS entries, the success markers, the kernel and initrd copies on `$BOOT`,
+  the cached images and generated initrds can be stale or new after a crash,
+  never torn -- which matters because every copy is skipped once it exists.
+  A generator writes to a staging name and is published only on success. On
+  FAT that rename is the strongest primitive available.
 - **A lost bless rename is repaired.** systemd-boot spends a boot-counting try
   by renaming the entry on the ESP; if the rename that clears the counter is
   lost -- FAT, unclean shutdown -- the loader keeps counting down a kernel that
@@ -191,7 +194,8 @@ In scope:
 - Mounting or booting bytes that failed -- or should have failed --
   verification.
 - A path that escapes `--state`, `--usr`, `boot_root`, or writes under `/usr`.
-- A torn `loader.conf`, BLS entry or success marker after a crash.
+- A torn `loader.conf`, BLS entry, success marker, kernel or initrd copy after
+  a crash.
 
 Out of scope:
 

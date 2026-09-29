@@ -99,25 +99,40 @@ impl<G: Generator> InitrdProvider for HostInitrd<G> {
         }
 
         crate::fsops::mkdir_p(&kdir).map_err(Error::Initrd)?;
-        // Reap initrds from superseded inputs (e.g. a changed template) so a
-        // kver's cache dir never accumulates.
+        // Reap initrds from superseded inputs (e.g. a changed template) and
+        // temps a killed generator left, so a kver's cache dir never
+        // accumulates. Not worth failing a pass over.
         for entry in crate::fsops::read_dir_or_empty(&kdir).map_err(Error::Initrd)? {
             let path = entry.path();
-            if path != out {
-                vlog!("initrd: rm superseded {}", path.display());
-                let _ = fs::remove_file(&path);
+            if path == out || !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            vlog!("initrd: rm superseded {}", path.display());
+            if let Err(e) = crate::fsops::remove_file_idem(&path) {
+                eprintln!("warning: cannot remove a superseded initrd: {e}");
             }
         }
 
-        let argv = self.substitute(kver, modules_dir, &out);
+        // The generator writes a sibling temp that keeps the `.img` extension,
+        // published only once it succeeds: a cache hit is trusted as complete.
+        let tmp = crate::atomic::staging_path(&out, true)
+            .map_err(|e| Error::Initrd(format!("stage {}: {e}", out.display())))?;
+        let argv = self.substitute(kver, modules_dir, &tmp);
         vlog!("initrd: generating {} with: {}", out.display(), argv.join(" "));
-        self.generator.generate(&argv, &out)?;
-        if !out.exists() {
-            return Err(Error::Initrd(format!(
-                "generator produced no initrd at {}; does the command template include {{output}}?",
-                out.display()
-            )));
+        let generated = self.generator.generate(&argv, &tmp).and_then(|()| {
+            if !tmp.exists() {
+                return Err(Error::Initrd(format!(
+                    "generator produced no initrd at {}; does the command template include {{output}}?",
+                    tmp.display()
+                )));
+            }
+            crate::atomic::publish(&tmp, &out)
+                .map_err(|e| Error::Initrd(format!("publish {}: {e}", out.display())))
+        });
+        if generated.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
+        generated?;
         Ok(Some(InitrdArtifact { path: out, key }))
     }
 }

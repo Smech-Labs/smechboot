@@ -37,7 +37,12 @@ fn generates_on_miss_with_placeholders_substituted() {
     let argv = &calls[0];
     assert_eq!(argv[0..3], ["mkinitrd", "--kver", "7.1.3-stable"]);
     assert_eq!(argv[4], modules.to_string_lossy());
-    assert_eq!(argv[5], art.path.to_string_lossy());
+    // {output} is a staging sibling that keeps the extension, published over
+    // the cache path only once the generator succeeded.
+    let staged = Path::new(&argv[5]);
+    assert_eq!(staged.parent(), art.path.parent());
+    assert!(argv[5].ends_with(".img") && staged != art.path, "{}", argv[5]);
+    assert!(!staged.exists(), "the staging file was published, not left beside it");
     assert!(argv.iter().all(|a| !a.contains('{')), "no placeholder survived: {argv:?}");
 }
 
@@ -150,4 +155,50 @@ fn the_cache_key_does_not_depend_on_the_sysroot() {
     let reused = live.resolve(&k, Path::new("/m")).unwrap().unwrap();
     assert_eq!(built, reused);
     assert!(live.generator().calls.is_empty(), "the live pass is a cache hit");
+}
+
+/// Writes its output, then fails -- a generator killed mid-run or one that
+/// exits non-zero after a partial write.
+#[derive(Default)]
+struct WritesThenFails {
+    calls: usize,
+}
+
+impl Generator for WritesThenFails {
+    fn generate(&mut self, _argv: &[String], output: &Path) -> Result<(), Error> {
+        self.calls += 1;
+        std::fs::write(output, b"PARTIAL").unwrap();
+        Err(Error::Initrd("generator failed".into()))
+    }
+}
+
+/// The partial output must not become a cache hit: the next resolve generates
+/// again rather than handing the ESP a torn initrd forever.
+#[test]
+fn a_failed_generation_is_not_cached() {
+    let state = TempDir::new().unwrap();
+    let mut host = HostInitrd::new(state.path(), template(), WritesThenFails::default());
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+
+    assert!(host.resolve(&k, Path::new("/x")).is_err());
+    assert!(host.resolve(&k, Path::new("/x")).is_err());
+
+    assert_eq!(host.generator().calls, 2, "the second resolve regenerated");
+    let kdir = state.path().join("initrds/7.1.3-stable");
+    let left: Vec<_> = std::fs::read_dir(&kdir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}
+
+/// Something that is not a file in a kver's cache dir is not ours to remove,
+/// and must not fail the pass either.
+#[test]
+fn a_stray_directory_in_the_cache_is_left_alone() {
+    let state = TempDir::new().unwrap();
+    let stray = state.path().join("initrds/7.1.3-stable/stray");
+    std::fs::create_dir_all(&stray).unwrap();
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+
+    host.resolve(&Kernel::new("7.1.3-stable", "stable", 4), Path::new("/x")).unwrap();
+
+    assert!(stray.is_dir());
 }

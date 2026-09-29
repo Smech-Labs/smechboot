@@ -61,8 +61,8 @@ fn import_is_idempotent_and_never_reclobbers() {
     cache.import(&k, &arts).unwrap();
 
     // A unique kver pins the bytes: a second import with changed source must not
-    // overwrite the cached copy.
-    fs::write(&arts.image, "DIFFERENT").unwrap();
+    // overwrite the cached copy. Same size, so it cannot pass for a torn copy.
+    fs::write(&arts.image, "DIFFERENT:7.1.3-st").unwrap();
     cache.import(&k, &arts).unwrap();
     let cached = fs::read_to_string(state.path().join("kernels/7.1.3-stable/image.erofs")).unwrap();
     assert_eq!(cached, "IMAGE:7.1.3-stable");
@@ -234,4 +234,36 @@ fn materialize_links_kmoddir_to_the_overlay_and_repairs_it() {
     std::os::unix::fs::symlink("/nowhere", &kmoddir).unwrap();
     cache.materialize("7.1.3-stable").unwrap();
     assert_eq!(fs::canonicalize(&kmoddir).unwrap(), fs::canonicalize(&modules).unwrap(), "a wrong link is replaced");
+}
+
+/// A copy torn before copies were atomic (ENOSPC, power loss) is shorter than
+/// its source; the next import redoes it rather than trusting it forever.
+#[test]
+fn import_redoes_a_torn_copy() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("7.1.3-stable", "stable", 1);
+    let arts = artifacts(usr.path(), "7.1.3-stable", false);
+    let cached = state.path().join("kernels/7.1.3-stable/image.erofs");
+    fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    fs::write(&cached, "IMAGE:7.1").unwrap();
+
+    cache.import(&k, &arts).unwrap();
+
+    assert_eq!(fs::read_to_string(&cached).unwrap(), "IMAGE:7.1.3-stable");
+}
+
+/// A source that cannot be read leaves neither a cached image nor a staging
+/// temp behind.
+#[test]
+fn a_failed_import_copy_leaves_nothing_behind() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("7.1.3-stable", "stable", 1);
+    let mut arts = artifacts(usr.path(), "7.1.3-stable", false);
+    arts.image = usr.path().join("absent.erofs");
+
+    assert!(cache.import(&k, &arts).is_err());
+
+    let kdir = state.path().join("kernels/7.1.3-stable");
+    let left: Vec<_> = fs::read_dir(&kdir).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    assert!(left.is_empty(), "left behind: {left:?}");
 }
