@@ -183,3 +183,18 @@ fn the_offline_backend_always_extracts() {
     assert!(matches!(MounterBackend::offline(InitrdTier::None), MounterBackend::Extract(_)));
     assert!(matches!(MounterBackend::offline(InitrdTier::Host), MounterBackend::Extract(_)));
 }
+
+/// The enum forwards to the backend it holds: the offline one refuses a bind
+/// and a tmpfs, has nothing to unmount, and accepts an upper anywhere.
+#[test]
+fn the_backend_enum_forwards_to_its_backend() {
+    use boot_manager::Mounter;
+    let dir = TempDir::new().unwrap();
+    let mut b = MounterBackend::offline(InitrdTier::None);
+    assert!(b.bind(dir.path(), dir.path()).unwrap_err().to_string().contains("cannot bind"));
+    assert!(b.mount_tmpfs(dir.path()).is_err());
+    b.unmount(dir.path()).unwrap();
+    assert!(b.upper_supported(dir.path()).unwrap());
+    assert!(!b.is_mounted(dir.path()).unwrap());
+    assert!(b.fallbacks().is_empty());
+}

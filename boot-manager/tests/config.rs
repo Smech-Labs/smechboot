@@ -137,3 +137,10 @@ fn an_empty_or_comment_only_kernel_cmdline_is_none() {
     assert_eq!(parse_kernel_cmdline(""), None);
     assert_eq!(parse_kernel_cmdline("# nothing\n  \n"), None);
 }
+
+#[test]
+fn tiers_render_as_they_are_spelled_in_the_config() {
+    for (tier, s) in [(InitrdTier::None, "none"), (InitrdTier::Host, "host"), (InitrdTier::Thin, "thin")] {
+        assert_eq!(tier.to_string(), s);
+    }
+}

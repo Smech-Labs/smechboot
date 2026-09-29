@@ -436,3 +436,31 @@ fn run_report_booted(args: &[String]) -> Result<String, String> {
         Err(e) => Err(format!("{marked}, but the default was not updated: {e}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_report_names_every_outcome_it_carries() {
+        let r = UpdateReport {
+            kept: vec!["b".into(), "a".into()],
+            reaped: vec![],
+            default: Some("b".into()),
+            default_unsaved: Some(("c".into(), "no efivarfs".into())),
+            trial: Some("d".into()),
+            trial_unsaved: Some(("e".into(), "no efivarfs".into())),
+            gc_skipped: true,
+        };
+        assert_eq!(
+            render_report(&r),
+            "running kernel unknown: ensured keep-set, skipped reaping\n\
+             kept:    b, a\n\
+             reaped:  --\n\
+             default: b\n\
+             default: c not saved (no efivarfs); the loader orders the entries itself\n\
+             trial:   d boots once on the next start\n\
+             trial:   e not armed (no efivarfs)"
+        );
+    }
+}

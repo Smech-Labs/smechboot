@@ -410,3 +410,8 @@ fn reasons_render_for_the_trace() {
         [SeedReason::Unset, SeedReason::Reaped, SeedReason::TipMoved, SeedReason::LastGood].map(|r| r.to_string()).into();
     assert_eq!(seed, ["unset", "saved pick reaped", "tip moved", "last good moved"]);
 }
+
+#[test]
+fn retention_keeps_one_extra_by_default() {
+    assert_eq!(RetentionConfig::default().extra, 1);
+}

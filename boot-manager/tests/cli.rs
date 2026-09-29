@@ -348,3 +348,75 @@ fn offline_runs_with_both_named() {
     let (out, _boot) = offline_without("nothing");
     assert!(out.status.success(), "{}", stderr(&out));
 }
+
+fn running_kver() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap().trim().to_string()
+}
+
+/// Marking the running kernel also settles the default. An empty --usr and
+/// cache leave no candidate, so this never reaches the host's firmware.
+#[test]
+fn report_booted_for_the_running_kernel_settles_the_default() {
+    let state = TempDir::new().unwrap();
+    let usr = TempDir::new().unwrap();
+    let cfg = state.path().join("boot-manager.toml");
+    std::fs::write(&cfg, "boot_root = \"/nonexistent\"\nentry_token = \"tok\"\n").unwrap();
+    let kver = running_kver();
+
+    let out = run(&[
+        "report-booted",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--state",
+        state.path().to_str().unwrap(),
+        "--usr",
+        usr.path().to_str().unwrap(),
+    ]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), format!("marked {kver} booted-ok\n"));
+    assert!(state.path().join("booted").join(&kver).exists());
+}
+
+/// The marker is what retention depends on: a default step that cannot run
+/// fails the command but leaves the kernel marked good.
+#[test]
+fn report_booted_keeps_the_marker_when_the_default_step_fails() {
+    let state = TempDir::new().unwrap();
+    let kver = running_kver();
+
+    let out = run(&["report-booted", "--config", "/nonexistent.toml", "--state", state.path().to_str().unwrap()]);
+
+    assert!(!out.status.success());
+    let text = stderr(&out);
+    assert!(text.contains(&format!("marked {kver} booted-ok, but the default was not updated")), "{text}");
+    assert!(state.path().join("booted").join(&kver).exists());
+}
+
+/// A live pass with nothing to manage: the machine-id and cmdline come from
+/// the config, and with no candidate the firmware is never read.
+#[test]
+fn a_live_update_with_no_kernels_reports_empty() {
+    let state = TempDir::new().unwrap();
+    let usr = TempDir::new().unwrap();
+    let boot = TempDir::new().unwrap();
+    let cfg = state.path().join("boot-manager.toml");
+    std::fs::write(
+        &cfg,
+        format!("boot_root = \"{}\"\nentry_token = \"tok\"\ncmdline = \"root=LABEL=r\"\n", boot.path().display()),
+    )
+    .unwrap();
+
+    let out = run(&[
+        "update",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--state",
+        state.path().to_str().unwrap(),
+        "--usr",
+        usr.path().to_str().unwrap(),
+    ]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "kept:    --\nreaped:  --\n");
+}
