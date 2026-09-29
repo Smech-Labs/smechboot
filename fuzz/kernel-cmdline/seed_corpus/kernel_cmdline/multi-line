@@ -1,0 +1,5 @@
+# managed by the installer
+quiet
+  root=UUID=abcd rw  
+
+# end

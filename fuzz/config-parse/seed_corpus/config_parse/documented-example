@@ -1,0 +1,10 @@
+boot_root   = "/boot"
+cmdline     = "root=LABEL=root ro"   # optional; else /etc/kernel/cmdline
+entry_token = "abcd..."              # optional; else /etc/machine-id
+timeout     = 5
+extra       = 3
+tries       = 3                      # boot-counting attempts; 0 disables
+
+[initrd]
+tier     = "host"                    # none | host | thin
+template = ["dracut", "--sysroot", "{sysroot}", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]

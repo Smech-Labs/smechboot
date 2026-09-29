@@ -1,0 +1,3 @@
+[initrd]
+tier = "host"
+template = []

@@ -1,0 +1,2 @@
+type    = "stable"     # the kernel type / source-package family
+release = 20260618      # monotonic ordering within the type; higher is newer

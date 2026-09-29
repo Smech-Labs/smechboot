@@ -1,0 +1,5 @@
+# vendor sidecar
+
+type = "lts-6.18"
+release = 20260118
+future_key = "ignored"
