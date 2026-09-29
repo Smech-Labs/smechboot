@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use boot_manager::kernel::Kernel;
 use boot_manager::policy::{
     choose_default, choose_trial, compute_keep_set, DefaultChoice, KeepDecision, KeepReason,
-    RetentionConfig, SavedDefault, SeedReason,
+    RetentionConfig, Saved, SavedDefault, SeedReason,
 };
 
 fn tips(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -101,7 +101,11 @@ fn stable_pair() -> Vec<Kernel> {
 }
 
 fn saved<'a>(current: Option<&'a str>, seeded: Option<&'a str>) -> SavedDefault<'a> {
-    SavedDefault { current, seeded }
+    SavedDefault { saved: current.map_or(Saved::Unset, Saved::Ours), seeded }
+}
+
+fn foreign(seeded: Option<&str>) -> SavedDefault<'_> {
+    SavedDefault { saved: Saved::Foreign, seeded }
 }
 
 /// The upgrade just installed 6.18.2; only 6.18.1 has booted.
@@ -130,7 +134,7 @@ fn a_deliberate_user_pick_is_never_moved() {
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
     assert_eq!(
-        choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), Some("6.18.2-stable"))),
+        choose_default(&d, "stable", saved(Some("6.18.1-stable"), Some("6.18.2-stable"))),
         DefaultChoice::Keep("6.18.1-stable")
     );
 }
@@ -143,7 +147,7 @@ fn our_own_seed_follows_the_tip() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), Some("6.18.1-stable")));
+    let choice = choose_default(&d, "stable", saved(Some("6.18.1-stable"), Some("6.18.1-stable")));
     assert_eq!(seeded_kver(choice, SeedReason::TipMoved), "6.18.2-stable");
 }
 
@@ -155,7 +159,7 @@ fn an_unrecorded_seed_is_adopted_and_follows_the_tip() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), None));
+    let choice = choose_default(&d, "stable", saved(Some("6.18.1-stable"), None));
     assert_eq!(seeded_kver(choice, SeedReason::TipMoved), "6.18.2-stable");
 }
 
@@ -167,7 +171,7 @@ fn a_seed_already_on_the_tip_is_left_alone() {
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
     assert_eq!(
-        choose_default(&d, Some("stable"), saved(Some("6.18.2-stable"), Some("6.18.2-stable"))),
+        choose_default(&d, "stable", saved(Some("6.18.2-stable"), Some("6.18.2-stable"))),
         DefaultChoice::Keep("6.18.2-stable")
     );
 }
@@ -177,7 +181,7 @@ fn an_unset_default_is_seeded_with_the_running_types_tip() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(None, None));
+    let choice = choose_default(&d, "stable", saved(None, None));
     assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-stable");
 }
 
@@ -189,7 +193,7 @@ fn a_dangling_saved_pick_is_repaired_to_the_tip() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(Some("6.17.0-stable"), Some("6.18.1-stable")));
+    let choice = choose_default(&d, "stable", saved(Some("6.17.0-stable"), Some("6.18.1-stable")));
     assert_eq!(seeded_kver(choice, SeedReason::Reaped), "6.18.2-stable");
 }
 
@@ -201,7 +205,7 @@ fn the_seed_follows_the_running_type_not_the_other_flavors_tip() {
     ];
     let t = tips(&[("stable", "6.18.2-stable"), ("mainline-debug", "6.18.2-debug")]);
     let d = decide(&kernels, Some("6.18.2-debug"), &t);
-    let choice = choose_default(&d, Some("mainline-debug"), saved(None, None));
+    let choice = choose_default(&d, "mainline-debug", saved(None, None));
     assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-debug");
 }
 
@@ -213,7 +217,7 @@ fn our_seed_does_not_advance_onto_an_unbooted_tip() {
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.1-stable"), &t);
     assert_eq!(
-        choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), Some("6.18.1-stable"))),
+        choose_default(&d, "stable", saved(Some("6.18.1-stable"), Some("6.18.1-stable"))),
         DefaultChoice::Keep("6.18.1-stable")
     );
 }
@@ -224,7 +228,7 @@ fn our_seed_advances_once_the_tip_has_booted() {
     let kernels = stable_pair();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), Some("6.18.1-stable")));
+    let choice = choose_default(&d, "stable", saved(Some("6.18.1-stable"), Some("6.18.1-stable")));
     assert_eq!(seeded_kver(choice, SeedReason::TipMoved), "6.18.2-stable");
 }
 
@@ -235,7 +239,7 @@ fn our_seed_on_an_unproven_kernel_moves_back_to_the_last_good() {
     let kernels = untried_tip();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.1-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(Some("6.18.2-stable"), Some("6.18.2-stable")));
+    let choice = choose_default(&d, "stable", saved(Some("6.18.2-stable"), Some("6.18.2-stable")));
     assert_eq!(seeded_kver(choice, SeedReason::LastGood), "6.18.1-stable");
 }
 
@@ -246,7 +250,7 @@ fn a_user_pin_on_an_unproven_kernel_stands() {
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.1-stable"), &t);
     assert_eq!(
-        choose_default(&d, Some("stable"), saved(Some("6.18.2-stable"), Some("6.18.1-stable"))),
+        choose_default(&d, "stable", saved(Some("6.18.2-stable"), Some("6.18.1-stable"))),
         DefaultChoice::Keep("6.18.2-stable")
     );
 }
@@ -256,7 +260,7 @@ fn an_unset_default_with_an_unbooted_tip_seeds_the_last_good() {
     let kernels = untried_tip();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.1-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(None, None));
+    let choice = choose_default(&d, "stable", saved(None, None));
     assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.1-stable");
 }
 
@@ -265,7 +269,7 @@ fn a_dangling_pick_with_an_unbooted_tip_is_repaired_to_the_last_good() {
     let kernels = untried_tip();
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.1-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(Some("6.17.0-stable"), None));
+    let choice = choose_default(&d, "stable", saved(Some("6.17.0-stable"), None));
     assert_eq!(seeded_kver(choice, SeedReason::Reaped), "6.18.1-stable");
 }
 
@@ -276,7 +280,7 @@ fn with_nothing_booted_an_unset_default_falls_back_to_the_tip() {
     let kernels = vec![Kernel::new("6.18.2-stable", "stable", 2)];
     let t = tips(&[("stable", "6.18.2-stable")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(None, None));
+    let choice = choose_default(&d, "stable", saved(None, None));
     assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-stable");
 }
 
@@ -289,21 +293,8 @@ fn the_last_good_is_drawn_from_the_running_type_only() {
     ];
     let t = tips(&[("stable", "6.18.2-stable"), ("mainline-debug", "6.18.2-debug")]);
     let d = decide(&kernels, Some("6.18.2-stable"), &t);
-    let choice = choose_default(&d, Some("stable"), saved(None, None));
+    let choice = choose_default(&d, "stable", saved(None, None));
     assert_eq!(seeded_kver(choice, SeedReason::Unset), "6.18.2-stable");
-}
-
-/// A compose-time pass has no running kernel, and the build host's saved
-/// default is not the image's -- so the answer must be to leave it alone,
-/// which is what keeps the manager from ever reading firmware there.
-#[test]
-fn an_unknown_running_kernel_leaves_the_default_alone() {
-    let kernels = stable_pair();
-    let t = tips(&[("stable", "6.18.2-stable")]);
-    let d = decide(&kernels, None, &t);
-    assert_eq!(choose_default(&d, None, saved(None, None)), DefaultChoice::Leave);
-    // Even a still-kept saved pick is not reported when nothing is running.
-    assert_eq!(choose_default(&d, None, saved(Some("6.18.2-stable"), None)), DefaultChoice::Leave);
 }
 
 /// No tip for the running type (the vendor symlink is gone) and the saved pick
@@ -314,7 +305,7 @@ fn no_kept_tip_for_the_running_type_leaves_the_default_alone() {
     let kernels = stable_pair();
     let d = decide(&kernels, Some("6.18.2-stable"), &tips(&[]));
     assert_eq!(
-        choose_default(&d, Some("stable"), saved(Some("6.17.0-stable"), None)),
+        choose_default(&d, "stable", saved(Some("6.17.0-stable"), None)),
         DefaultChoice::Leave
     );
 }
@@ -325,14 +316,14 @@ fn no_kept_tip_keeps_a_still_kept_saved_pick() {
     let kernels = stable_pair();
     let d = decide(&kernels, Some("6.18.2-stable"), &tips(&[]));
     assert_eq!(
-        choose_default(&d, Some("stable"), saved(Some("6.18.1-stable"), None)),
+        choose_default(&d, "stable", saved(Some("6.18.1-stable"), None)),
         DefaultChoice::Keep("6.18.1-stable")
     );
 }
 
 fn trial<'a>(d: &KeepDecision<'a>, s: SavedDefault<'_>) -> Option<String> {
-    let choice = choose_default(d, Some("stable"), s);
-    choose_trial(d, Some("stable"), s, &choice).map(|k| k.kver.clone())
+    let choice = choose_default(d, "stable", s);
+    choose_trial(d, "stable", s, &choice).map(|k| k.kver.clone())
 }
 
 #[test]
@@ -389,12 +380,22 @@ fn a_tip_that_is_already_the_default_is_not_tried() {
     assert_eq!(trial(&d, saved(None, None)), None);
 }
 
+
+/// Another OS's entry, put there by a human or another tool: never ours, so it
+/// stands even with our record naming something else.
 #[test]
-fn an_unknown_running_kernel_tries_nothing() {
+fn a_foreign_default_is_left_alone() {
+    let kernels = stable_pair();
+    let t = tips(&[("stable", "6.18.2-stable")]);
+    let d = decide(&kernels, Some("6.18.2-stable"), &t);
+    assert_eq!(choose_default(&d, "stable", foreign(Some("6.18.1-stable"))), DefaultChoice::Leave);
+    assert_eq!(choose_default(&d, "stable", foreign(None)), DefaultChoice::Leave);
+}
+
+#[test]
+fn a_foreign_default_suppresses_the_trial() {
     let kernels = untried_tip();
     let t = tips(&[("stable", "6.18.2-stable")]);
-    let d = decide(&kernels, None, &t);
-    let s = saved(Some("6.18.1-stable"), None);
-    let choice = choose_default(&d, None, s);
-    assert_eq!(choose_trial(&d, None, s, &choice), None);
+    let d = decide(&kernels, Some("6.18.1-stable"), &t);
+    assert_eq!(trial(&d, foreign(None)), None);
 }

@@ -11,7 +11,28 @@ use std::path::Path;
 
 use crate::initrd::InitrdArtifact;
 use crate::kernel::Kernel;
+use crate::policy::Saved;
 use crate::Error;
+
+/// What the loader's saved default names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultEntry {
+    Unset,
+    /// One of our entries, as its kver.
+    Ours(String),
+    /// An entry id outside our token: another OS, or another installation.
+    Foreign(String),
+}
+
+impl DefaultEntry {
+    pub fn as_saved(&self) -> Saved<'_> {
+        match self {
+            DefaultEntry::Unset => Saved::Unset,
+            DefaultEntry::Ours(kver) => Saved::Ours(kver),
+            DefaultEntry::Foreign(_) => Saved::Foreign,
+        }
+    }
+}
 
 pub trait EspWriter {
     /// Ensure the ESP has a `vmlinuz` copy and a boot entry for this kernel:
@@ -29,10 +50,9 @@ pub trait EspWriter {
     /// Remove the ESP copy and boot entry for this kernel.
     fn remove(&mut self, kernel: &Kernel) -> Result<(), Error>;
 
-    /// The kver of the current saved default entry (systemd-boot
-    /// `LoaderEntryDefault`), or None if unset. Lets the manager honor a
-    /// user's menu pick instead of overwriting it.
-    fn default_entry(&self) -> Result<Option<String>, Error>;
+    /// The current saved default entry (systemd-boot `LoaderEntryDefault`).
+    /// Lets the manager honor a user's menu pick instead of overwriting it.
+    fn default_entry(&self) -> Result<DefaultEntry, Error>;
 
     /// Set the saved default boot entry. A later `d` at the menu overwrites it.
     /// The manager calls this to seed an unset default, repair a dangling one,

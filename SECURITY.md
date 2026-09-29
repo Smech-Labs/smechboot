@@ -88,7 +88,7 @@ hypervisor console. Every one of these is implemented:
 - **The saved default is never clobbered.** A user's `d` at the menu lands in
   `LoaderEntryDefault`, the same variable boot-manager seeds; a default that
   does not match boot-manager's own record is left alone until the entry it
-  names is reaped.
+  names is reaped, and one naming another OS's entry is left alone for good.
 - **The saved default never names an unproven kernel.** systemd-boot boots the
   saved default even after its boot counter is spent, so a default on a kernel
   that panics loops the machine. The default follows only kernels that have

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::esp::EspWriter;
+use crate::esp::{DefaultEntry, EspWriter};
 use crate::initrd::InitrdProvider;
 use crate::journal::BootJournal;
 use crate::kernel::Kernel;
@@ -195,21 +195,21 @@ where
         else {
             return Ok(());
         };
-        let saved = self.esp.default_entry()?;
+        let entry = self.esp.default_entry()?;
         let seeded = self.journal.seeded_default()?;
-        let state = SavedDefault { current: saved.as_deref(), seeded: seeded.as_deref() };
-        let choice = choose_default(decision, Some(&t), state);
+        let state = SavedDefault { saved: entry.as_saved(), seeded: seeded.as_deref() };
+        let choice = choose_default(decision, &t, state);
         match &choice {
             DefaultChoice::Keep(d) => {
                 vlog!("default: keeping the saved pick {d}");
                 report.default = Some(d.to_string());
             }
             DefaultChoice::Seed(k, reason) => {
-                vlog!(
-                    "default: {reason}{}; seeding {}",
-                    saved.as_deref().map(|d| format!(" (was {d})")).unwrap_or_default(),
-                    k.kver
-                );
+                let was = match &entry {
+                    DefaultEntry::Ours(d) | DefaultEntry::Foreign(d) => format!(" (was {d})"),
+                    DefaultEntry::Unset => String::new(),
+                };
+                vlog!("default: {reason}{was}; seeding {}", k.kver);
                 match self.esp.set_default(k) {
                     Ok(()) => {
                         // Only a write that landed is ours to move next
@@ -224,15 +224,16 @@ where
                     Err(e) => return Err(e),
                 }
             }
-            DefaultChoice::Leave => {
-                vlog!("default: no kept {t} tip to seed from; leaving it alone");
-            }
+            DefaultChoice::Leave => match &entry {
+                DefaultEntry::Foreign(id) => vlog!("default: {id} is not ours; leaving it alone"),
+                _ => vlog!("default: no kept {t} tip to seed from; leaving it alone"),
+            },
         }
 
         if !arm_trial {
             return Ok(());
         }
-        let Some(tip) = choose_trial(decision, Some(&t), state, &choice) else {
+        let Some(tip) = choose_trial(decision, &t, state, &choice) else {
             return Ok(());
         };
         vlog!("trial: {} has yet to boot; arming it for the next start", tip.kver);

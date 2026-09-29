@@ -49,7 +49,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::esp::EspWriter;
+use crate::esp::{DefaultEntry, EspWriter};
 use crate::fsops;
 use crate::initrd::InitrdArtifact;
 use crate::kernel::Kernel;
@@ -170,7 +170,7 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
     }
 
     /// Map a saved entry id back to its kver, but only if it belongs to our
-    /// token (a foreign default is reported as unset so the manager re-seeds).
+    /// token.
     fn kver_of(&self, entry_id: &str) -> Option<String> {
         let stem = entry_id.strip_suffix(".conf").unwrap_or(entry_id);
         // entry_stem("") is the `<token>-` prefix entry_stem builds, so the parse
@@ -272,8 +272,14 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
         fsops::remove_dir_idem(&dir).map_err(Error::Esp)
     }
 
-    fn default_entry(&self) -> Result<Option<String>, Error> {
-        Ok(self.default.get()?.and_then(|id| self.kver_of(&id)))
+    fn default_entry(&self) -> Result<DefaultEntry, Error> {
+        Ok(match self.default.get()? {
+            None => DefaultEntry::Unset,
+            Some(id) => match self.kver_of(&id) {
+                Some(kver) => DefaultEntry::Ours(kver),
+                None => DefaultEntry::Foreign(id),
+            },
+        })
     }
 
     fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error> {
@@ -326,10 +332,9 @@ impl EntryDefault for MemoryEntryDefault {
     }
 }
 
-/// Real `LoaderEntryDefault` access. Reads efivarfs directly (safe); writes via
+/// Real `LoaderEntryDefault` access. Reads efivarfs directly; writes via
 /// `bootctl set-default` and `set-oneshot`, which handle the efivarfs immutable
-/// flag. Both
-/// require a systemd-boot UEFI environment and are not exercised by unit tests.
+/// flag and need a systemd-boot UEFI environment.
 #[derive(Debug, Clone)]
 pub struct EfiVarEntryDefault {
     efivars: PathBuf,
@@ -373,18 +378,7 @@ impl EntryDefault for EfiVarEntryDefault {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Error::Esp(format!("read {}: {e}", path.display()))),
         };
-        // efivarfs prefixes a 4-byte attribute word; the value is a NUL-
-        // terminated UTF-16LE string.
-        let data = raw.get(4..).unwrap_or(&[]);
-        let units: Vec<u16> = data
-            .chunks_exact(2)
-            .map(|p| u16::from_le_bytes([p[0], p[1]]))
-            .take_while(|&u| u != 0)
-            .collect();
-        if units.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(String::from_utf16_lossy(&units)))
+        Ok(decode_efivar_string(&raw))
     }
 
     fn set(&mut self, entry_id: &str) -> Result<(), Error> {
@@ -412,6 +406,19 @@ impl EfiVarEntryDefault {
         }
         Ok(())
     }
+}
+
+/// Decode an efivarfs string variable: a 4-byte attribute word, then a
+/// NUL-terminated UTF-16LE string. None when the string is empty.
+pub fn decode_efivar_string(raw: &[u8]) -> Option<String> {
+    let units: Vec<u16> = raw
+        .get(4..)
+        .unwrap_or(&[])
+        .chunks_exact(2)
+        .map(|p| u16::from_le_bytes([p[0], p[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
 }
 
 // --- filesystem helpers -----------------------------------------------------

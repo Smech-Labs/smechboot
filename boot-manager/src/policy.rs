@@ -130,7 +130,7 @@ pub enum DefaultChoice<'a> {
     Keep(&'a str),
     /// Seed the saved default to this kernel.
     Seed(&'a Kernel, SeedReason),
-    /// Nothing to seed from; leave whatever is there alone.
+    /// Nothing to seed from, or a foreign pick; leave whatever is there alone.
     Leave,
 }
 
@@ -160,11 +160,21 @@ impl std::fmt::Display for SeedReason {
     }
 }
 
+/// What the loader's saved default names, as policy sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved<'a> {
+    Unset,
+    /// One of our entries, as its kver.
+    Ours(&'a str),
+    /// An entry outside our token: another OS or installation, put there by
+    /// a human or another tool.
+    Foreign,
+}
+
 /// What the caller knows about the saved default going into [`choose_default`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SavedDefault<'a> {
-    /// The loader's saved pick, as a kver; None when unset.
-    pub current: Option<&'a str>,
+    pub saved: Saved<'a>,
     /// The kver boot-manager recorded the last time it set the default; None
     /// when it never has, or when the record predates this field.
     pub seeded: Option<&'a str>,
@@ -174,9 +184,10 @@ impl SavedDefault<'_> {
     /// Whether boot-manager put the saved pick there, and may move it. See
     /// [`choose_default`] for why an absent record reads as ours.
     pub fn ours(&self) -> bool {
-        match self.current {
-            Some(current) => self.seeded.is_none_or(|s| s == current),
-            None => true,
+        match self.saved {
+            Saved::Unset => true,
+            Saved::Ours(current) => self.seeded.is_none_or(|s| s == current),
+            Saved::Foreign => false,
         }
     }
 }
@@ -195,7 +206,8 @@ fn running_tip<'d, 'a>(decision: &'d KeepDecision<'a>, ktype: &str) -> Option<&'
 /// so [`SavedDefault::seeded`] is the tie-breaker -- the kver recorded when
 /// boot-manager last set it. Equal means the pick is still ours and may move;
 /// different means a human moved it, and it is then left alone until the entry
-/// it names is reaped.
+/// it names is reaped. A pick outside our token is never ours, and is left
+/// alone for good: whether that entry still exists is not ours to judge.
 ///
 /// An absent record reads as ours: it predates the record, and every such value
 /// was seeded by boot-manager, which until then was the only writer in the
@@ -210,17 +222,11 @@ fn running_tip<'d, 'a>(decision: &'d KeepDecision<'a>, ktype: &str) -> Option<&'
 /// spent, so a default on an unproven kernel has no fallback; the tip gets its
 /// first boot through [`choose_trial`] instead. Seeding the running type keeps
 /// a repair from moving the user off the flavor they are on.
-///
-/// `running_ktype` is None when the running kernel is unknown or is not among
-/// the candidates, which leaves the default untouched.
 pub fn choose_default<'a>(
     decision: &KeepDecision<'a>,
-    running_ktype: Option<&str>,
+    ktype: &str,
     saved: SavedDefault<'a>,
 ) -> DefaultChoice<'a> {
-    let Some(ktype) = running_ktype else {
-        return DefaultChoice::Leave;
-    };
     let pick = running_tip(decision, ktype).map(|tip| {
         let good = decision.keep.iter().find(|kp| {
             kp.kernel.ktype == ktype && kp.reasons.contains(&KeepReason::LastGood)
@@ -232,8 +238,10 @@ pub fn choose_default<'a>(
     });
     let seed = |reason| pick.map_or(DefaultChoice::Leave, |(k, _)| DefaultChoice::Seed(k, reason));
 
-    let Some(current) = saved.current else {
-        return seed(SeedReason::Unset);
+    let current = match saved.saved {
+        Saved::Unset => return seed(SeedReason::Unset),
+        Saved::Foreign => return DefaultChoice::Leave,
+        Saved::Ours(current) => current,
     };
     if !decision.keep.iter().any(|kp| kp.kernel.kver == current) {
         return seed(SeedReason::Reaped);
@@ -254,11 +262,11 @@ pub fn choose_default<'a>(
 /// spend is the ESP's to say, not policy's.
 pub fn choose_trial<'a>(
     decision: &KeepDecision<'a>,
-    running_ktype: Option<&str>,
+    ktype: &str,
     saved: SavedDefault<'_>,
     choice: &DefaultChoice<'a>,
 ) -> Option<&'a Kernel> {
-    let tip = running_tip(decision, running_ktype?)?;
+    let tip = running_tip(decision, ktype)?;
     if tip.kernel.booted_ok || tip.reasons.contains(&KeepReason::Running) {
         return None;
     }

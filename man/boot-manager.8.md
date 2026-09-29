@@ -64,7 +64,9 @@ arguments.
     `boot-manager` moves it only when it is the one who put it there: it seeds
     an unset default, repairs one naming a reaped entry, and advances its own
     earlier seed as newer kernels prove themselves -- but a default a user
-    picked is left alone for as long as the entry exists. See
+    picked is left alone for as long as the entry exists, and one naming an
+    entry that is not boot-manager's (another operating system's) is never
+    touched. See
     */var/lib/boot-manager/default-seeded* under FILES.
 
     The saved default only ever names a kernel that has booted successfully.

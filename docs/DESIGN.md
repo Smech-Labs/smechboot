@@ -213,6 +213,10 @@ manager records the kver it last seeded, on durable state at
   which until the record existed was the only writer in the ordinary flow; the
   alternative is leaving every existing install frozen. A deliberate pick made
   before the record survives one pass, and re-pinning it makes it stick.
+- **saved names an entry outside our token** -- another OS, another
+  installation, set by a human or another tool. Never ours, whatever the
+  record says, and left alone for good: whether that entry still exists is
+  not something boot-manager can see.
 - **saved is unset, or names a reaped entry** -- seed/repair to the proven
   pick.
 

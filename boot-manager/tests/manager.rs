@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use boot_manager::esp::EspWriter;
+use boot_manager::esp::{DefaultEntry, EspWriter};
 use boot_manager::initrd::{InitrdArtifact, InitrdProvider};
 use boot_manager::journal::BootJournal;
 use boot_manager::kernel::Kernel;
@@ -87,6 +87,8 @@ struct FakeEsp {
     placed: Rc<RefCell<BTreeMap<String, String>>>,
     default: Rc<RefCell<Option<String>>>,
     oneshot: Rc<RefCell<Option<String>>>,
+    /// A saved default outside our token, reported instead of `default`.
+    foreign: Option<&'static str>,
     /// Make `set_default` and `arm_trial` fail: "efivars" as unreachable EFI
     /// variables, anything else as an ordinary ESP error.
     refuse_default: Option<&'static str>,
@@ -120,8 +122,11 @@ impl EspWriter for FakeEsp {
         self.placed.borrow_mut().remove(&kernel.kver);
         Ok(())
     }
-    fn default_entry(&self) -> Result<Option<String>, Error> {
-        Ok(self.default.borrow().clone())
+    fn default_entry(&self) -> Result<DefaultEntry, Error> {
+        if let Some(id) = self.foreign {
+            return Ok(DefaultEntry::Foreign(id.to_string()));
+        }
+        Ok(self.default.borrow().clone().map_or(DefaultEntry::Unset, DefaultEntry::Ours))
     }
     fn set_default(&mut self, kernel: &Kernel) -> Result<(), Error> {
         self.refusal("set-default")?;
@@ -749,4 +754,31 @@ fn settle_default_never_arms_a_trial() {
     assert_eq!(report.default.as_deref(), Some("6.18.1-stable"));
     assert_eq!(report.trial, None);
     assert_eq!(*esp.oneshot.borrow(), None);
+}
+
+/// Another OS's entry as the default: nothing is written, and no one-shot
+/// overrides it.
+#[test]
+fn a_foreign_default_is_never_overwritten() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.1-stable".to_string()].into(),
+        seeded: Rc::new(RefCell::new(Some("6.18.1-stable".to_string()))),
+    };
+    let seeded = journal.seeded.clone();
+    let esp = FakeEsp { foreign: Some("auto-windows"), ..FakeEsp::default() };
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd,
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.default, None);
+    assert_eq!(*esp.default.borrow(), None);
+    assert_eq!(*esp.oneshot.borrow(), None);
+    assert_eq!(seeded.borrow().as_deref(), Some("6.18.1-stable"));
 }

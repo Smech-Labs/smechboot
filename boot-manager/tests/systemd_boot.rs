@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use boot_manager::esp::EspWriter;
+use boot_manager::esp::{DefaultEntry, EspWriter};
 use boot_manager::initrd::{InitrdArtifact, InitrdProvider};
 use boot_manager::journal::BootJournal;
 use boot_manager::kernel::Kernel;
@@ -152,21 +152,26 @@ fn remove_retires_entry_and_images() {
 }
 
 #[test]
-fn default_roundtrips_and_ignores_foreign_entries() {
+fn default_roundtrips_and_reports_foreign_entries() {
     let boot = tempdir().unwrap();
 
     let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
     let k = Kernel::new("6.18.2-mainline-debug", "mainline-debug", 2); // dashed kver
     esp.set_default(&k).unwrap();
-    assert_eq!(esp.default_entry().unwrap().as_deref(), Some("6.18.2-mainline-debug"));
+    assert_eq!(esp.default_entry().unwrap(), DefaultEntry::Ours("6.18.2-mainline-debug".into()));
 
-    // A default written by some other tool (foreign token) reads as unset, so
-    // the manager will re-seed rather than trust it.
+    // A default outside our token is reported as foreign, never as unset: the
+    // manager must not mistake it for a default it may seed.
     let foreign = SystemdBootEsp::new(
         cfg(boot.path()),
         MemoryEntryDefault { current: Some("other-9.9.9-stable.conf".to_string()), oneshot: None },
     );
-    assert_eq!(foreign.default_entry().unwrap(), None);
+    assert_eq!(
+        foreign.default_entry().unwrap(),
+        DefaultEntry::Foreign("other-9.9.9-stable.conf".into())
+    );
+    let unset = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    assert_eq!(unset.default_entry().unwrap(), DefaultEntry::Unset);
 }
 
 // --- end-to-end: Manager rolls the menu over the real adapter ---------------
@@ -430,7 +435,7 @@ fn the_saved_default_survives_the_renames() {
     esp.ensure(&k, &vmlinuz, None).unwrap();
     esp.set_default(&k).unwrap();
 
-    assert_eq!(esp.default_entry().unwrap().as_deref(), Some("6.18.2-stable"));
+    assert_eq!(esp.default_entry().unwrap(), DefaultEntry::Ours("6.18.2-stable".into()));
 }
 
 /// A `+` that is not a counter belongs to the kver -- a mainline build tagged
@@ -447,7 +452,7 @@ fn a_kver_ending_in_plus_is_not_read_as_a_counter() {
     esp.set_default(&k).unwrap();
 
     assert_eq!(entry_names(boot.path()), ["abcd-6.18.2+.conf"]);
-    assert_eq!(esp.default_entry().unwrap().as_deref(), Some("6.18.2+"));
+    assert_eq!(esp.default_entry().unwrap(), DefaultEntry::Ours("6.18.2+".into()));
 }
 
 /// A [`MemoryEntryDefault`] the test can still read once the adapter owns it.
