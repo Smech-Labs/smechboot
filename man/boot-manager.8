@@ -16,104 +16,165 @@ boot\-manager \- kernel and boot\-entry custody for atomic, slice\-based systems
 
 .SH "DESCRIPTION"
 .PP
-\f[CR]boot\-manager\f[R] owns which kernels a system can boot, and the boot menu that
-offers them\. It keeps, per kernel type: the running kernel, the previously
-successfully booted kernel, up to \f[I]extra\f[R] older booted kernels, a
-not\-yet\-booted update, and the current version of each installed kernel
-package \-\- together with the matching \f[I]/lib/modules/<kver>\f[R] for every one of
-them\.
+On a conventional system, removing an old kernel means deleting its files\.
+On an atomic system you can't do that\. The kernels live in \f[I]/usr\f[R], \f[I]/usr\f[R] is
+a sealed, signed image, and the next update replaces it wholesale \-\- taking
+the kernel you were going to fall back to right along with it\.
 .PP
-\f[I]/usr\f[R] is a read\-only source\. Rather than reaping kernels in place, which a
-sealed signed image does not permit, \f[CR]boot\-manager\f[R] copies each kept kernel out
-of \f[I]/usr/lib/kernels\f[R] into its own durable cache under
-\f[I]/var/lib/boot\-manager\f[R], mirrors the keep\-set onto the ESP as Boot Loader
-Specification Type 1 entries, and reaps that cache\. \f[I]/usr\f[R] is never written to\.
+\f[CR]boot\-manager\f[R] fixes that by taking custody\. It owns which kernels a system
+can boot, and the boot menu that offers them\.
+
+.SS "What does it keep?"
 .PP
-A kernel in the menu is a promise that it will boot, so every kept kernel is
-made fully resident: its image is mounted read\-only and a writable overlay is
-stacked over its module tree, leaving room for locally built (DKMS) modules
-without breaking the signed base\.
+Per kernel type, it keeps:
+.RS
+.IP \(bu 4
+the running kernel,
+.IP \(bu 4
+the last kernel that booted successfully,
+.IP \(bu 4
+up to \f[I]extra\f[R] older kernels that booted successfully,
+.IP \(bu 4
+a not\-yet\-booted update,
+.IP \(bu 4
+the current version of each installed kernel package\.
+.RE
 .PP
-Configuration comes entirely from boot\-manager\.toml(5), because the kernel
-package's post\-transaction trigger invokes \f[CR]boot\-manager update\f[R] with no
-arguments\.
+Every one of them comes with its matching \f[I]/lib/modules/<kver>\f[R]\. That list
+is the \f[I]keep\-set\f[R]\. Everything else gets reaped\.
+
+.SS "How does it keep them, if /usr is read\-only?"
+.PP
+It copies them out\. Each kept kernel is copied from \f[I]/usr/lib/kernels\f[R] into
+\f[CR]boot\-manager\f[R]'s own durable cache under \f[I]/var/lib/boot\-manager\f[R]\. The
+keep\-set is then mirrored onto the ESP as Boot Loader Specification Type 1
+entries, and reaping happens in that cache\. \f[I]/usr\f[R] is never written to\.
+
+.SS "Why mount every kernel?"
+.PP
+A kernel in the menu is a promise that it will boot\. So every kept kernel is
+made fully resident: its image is mounted read\-only, and a writable overlay
+is stacked over its module tree\. That leaves room for locally built (DKMS)
+modules without breaking the signed base\.
+
+.SS "Why is there no command line for any of this?"
+.PP
+Because the kernel package's post\-transaction trigger runs
+\f[CR]boot\-manager update\f[R] with no arguments\. All configuration comes from
+boot\-manager\.toml(5), and nothing else\.
+
+.SS "What if it can't tell which kernel is running?"
+.PP
+Then \f[CR]update\f[R] refuses to reap, full stop\. The keep\-set is still ensured,
+nothing is removed, and the report says so\. Reaping blind could remove the
+kernel you're running on\.
+
+.SS "What if the running kernel can't mount a new image?"
+.PP
+With initrd tier \f[CR]none\f[R], a refused mount (an image the running kernel can't
+decompress, say) doesn't keep the new kernel out of the menu\. \f[CR]update\f[R] reads
+\f[I]vmlinuz\f[R] out of the image with fsck\.erofs(1) instead, and warns that this
+kernel's modules come up when it boots\. Later passes try the real mount
+again\. With a tier that reads modules, there is no such fallback: an initrd
+built from an empty module tree would have no drivers in it\.
+
+.SS "Who owns the saved default?"
+.PP
+\f[CR]update\f[R] also keeps the loader's saved default current\. That's firmware
+state, and a user can set it from the menu too (the \f[CR]d\f[R] key)\. So
+\f[CR]boot\-manager\f[R] moves it only when it's the one who put it there\.
+.PP
+It seeds an unset default, repairs one that names a reaped entry, and
+advances its own earlier seed as newer kernels prove themselves\. A default a
+user picked is left alone for as long as its entry exists\. One that names an
+entry that isn't boot\-manager's (another operating system's, say) is never
+touched\. See \f[I]/var/lib/boot\-manager/default\-seeded\f[R] under FILES\.
+
+.SS "What about a kernel that hasn't booted yet?"
+.PP
+The saved default only ever names a kernel that has booted successfully\. A
+tip that hasn't is set as the loader's one\-shot entry instead\. The next boot
+tries it once, and if it fails, the boot after that falls back to the saved
+default\.
+.PP
+The one\-shot is left unset for a tip whose boot counter is spent, and while a
+user's own pick is the default\.
 
 .SH "COMMANDS"
-.TP
-\f[B]\f[CB]update\f[B]\f[R]
-The reconcile pass\. Rolls the boot menu to the keep\-set: imports each kept
-kernel from \f[I]/usr\f[R] into the cache, materializes it, resolves its initrd,
-writes its boot entry, then reaps everything outside the keep\-set from both
-the ESP and the cache\. Idempotent\. This is what a kernel package calls after
-installing or removing a kernel, by way of the
-\f[I]boot\-manager\-update\.service\f[R] unit \-\- the unit is where the ESP and cache
-mounts this pass writes to are named, which a package trigger has no way to
-express\.
-.IP
-Reaping is refused outright when the running kernel cannot be determined: the
-keep\-set is still ensured, nothing is removed, and the report says so\.
-.IP
-The pass also keeps the loader's saved default current\. The saved default
-is firmware state that a user can also set from the menu (the \f[CR]d\f[R] key), so
-\f[CR]boot\-manager\f[R] moves it only when it is the one who put it there: it seeds
-an unset default, repairs one naming a reaped entry, and advances its own
-earlier seed as newer kernels prove themselves \-\- but a default a user
-picked is left alone for as long as the entry exists, and one naming an
-entry that is not boot\-manager's (another operating system's) is never
-touched\. See
-\f[I]/var/lib/boot\-manager/default\-seeded\f[R] under FILES\.
-.IP
-The saved default only ever names a kernel that has booted successfully\.
-A tip that has not is set as the loader's one\-shot entry instead, so the
-next boot tries it once and the one after falls back to the saved default
-if it failed\. The one\-shot is left unset for a tip whose boot counter is
-spent, and while a user's own pick is the default\.
-.TP
-\f[B]\f[CB]mount\-modules\f[B]\f[R]
-Serve the running kernel's modules at \f[I]/lib/modules/<kver>\f[R]\. \f[CR]update\f[R]
-materializes kernels with mounts, and mounts do not survive a reboot, so
-without this the tree is empty on a fresh boot and every modprobe(8), every
-udev MODALIAS hotplug and every in\-kernel request_module fails\. Run once per
-boot, early, from the \f[I]boot\-manager\-modules\.service\f[R] unit\. Idempotent\.
-.TP
-\f[B]\f[CB]report\-booted\f[B] \f[BI]kver\f[B]\f[R]
-Mark \f[I]kver\f[R] (default: the running kernel) as having booted successfully\. The
-marker is what makes a kernel eligible as the last\-known\-good fallback, so it
-must be recorded only after the boot is assessed good\. The
+
+.SS "update"
+.PP
+The reconcile pass\. It rolls the boot menu to the keep\-set: it imports each
+kept kernel from \f[I]/usr\f[R] into the cache, materializes it, resolves its initrd,
+writes its boot entry, and then reaps everything outside the keep\-set from
+both the ESP and the cache\. Running it twice does no harm\.
+.PP
+A kernel package calls it after installing or removing a kernel, by way of
+the \f[I]boot\-manager\-update\.service\f[R] unit\. The unit is where the ESP and cache
+mounts this pass writes to are named, which is something a package trigger
+has no way to express\.
+.PP
+It prints what it kept and what it reaped, and where the saved default and
+the one\-shot entry went\.
+
+.SS "mount\-modules"
+.PP
+Serves the running kernel's modules at \f[I]/lib/modules/<kver>\f[R]\.
+.PP
+\f[CR]update\f[R] materializes kernels with mounts, and mounts don't survive a reboot\.
+Without this, the tree is empty on a fresh boot, and every modprobe(8), every
+udev MODALIAS hotplug and every in\-kernel request_module fails\. So it runs
+once per boot, early, from the \f[I]boot\-manager\-modules\.service\f[R] unit\. Running
+it again when the tree is already served does nothing\.
+
+.SS "report\-booted"
+.PP
+Marks \f[I]kver\f[R] as having booted successfully\. Without \f[I]kver\f[R], that's the
+running kernel\.
+.PP
+The marker is what makes a kernel eligible as the last\-known\-good fallback,
+so it must only be recorded after the boot is assessed good\. The
 \f[I]boot\-manager\-report\-booted\.service\f[R] unit runs it after
 \f[CR]boot\-complete\.target\f[R], which systemd reaches only once boot assessment has
-passed \-\- see systemd\.special(7)\.
-.IP
-Once the marker is written the saved default is reconsidered by the same
-rules \f[CR]update\f[R] applies, so a tip that has just proven itself becomes the
-default now rather than at the next kernel install\. Nothing is copied,
-reaped or armed as a one\-shot\. The marker is written first: a failure to
-update the default still leaves the kernel marked good\.
+passed\. See systemd\.special(7)\.
+.PP
+When the marked kernel is the running one, the saved default is then
+reconsidered by the same rules \f[CR]update\f[R] applies\. A tip that just proved
+itself becomes the default now, not at the next kernel install\. Nothing is
+copied, reaped or armed as a one\-shot\.
+.PP
+The marker is written first\. If updating the default fails, the kernel is
+still marked good\.
+.PP
+Marking some other \f[I]kver\f[R] by hand is a repair of the record, not a boot, so
+it writes the marker and leaves the default alone\.
 
 .SH "OPTIONS"
 
 .SS "Global"
 .TP
 \f[B]\f[CB]\-v\f[B], \f[CB]\-\-verbose\f[B]\f[R]
-Trace what is being done: every kernel found in the cache and in \f[I]/usr\f[R], the
-running kernel and the per\-type tips, why each kernel is kept or reaped, and
-each copy, mount, extraction, initrd generation, ESP write and external
-command as it happens\. The trace goes to standard error, leaving the report
-on standard output unchanged\. Accepted anywhere in the command line, before
-or after the subcommand\. There is one level; there is no \f[CR]\-vv\f[R]\.
+Trace what is being done: every kernel found in the cache and in \f[I]/usr\f[R],
+the running kernel and the per\-type tips, why each kernel is kept or
+reaped, and each copy, mount, extraction, initrd generation, ESP write and
+external command as it happens\. The trace goes to standard error, so the
+report on standard output stays the same\. Accepted anywhere on the
+command line, before or after the subcommand\. There's one level\. No
+\f[CR]\-vv\f[R]\.
 .TP
 \f[B]\f[CB]\-h\f[B], \f[CB]\-\-help\f[B]\f[R]
-Print usage and exit\.
+Print usage to standard error and exit\. Running \f[CR]boot\-manager\f[R] with no
+arguments, or as \f[CR]boot\-manager help\f[R], does the same\.
 .TP
 \f[B]\f[CB]\-V\f[B], \f[CB]\-\-version\f[B]\f[R]
-Print the version and exit\.
+Print the version and exit\. \f[CR]boot\-manager version\f[R] works too\.
 
 .SS "update"
 .TP
 \f[B]\f[CB]\-\-config\f[B] \f[BI]path\f[B]\f[R]
-Configuration file\. Defaults to \f[I]/etc/boot\-manager\.toml\f[R]\. A missing default
-is not an error (all settings take their defaults); a missing file named
-explicitly here is\.
+Configuration file\. Defaults to \f[I]/etc/boot\-manager\.toml\f[R]\. A missing
+default is not an error: every setting takes its default, and \f[CR]update\f[R]
+says so on standard error\. A missing file you named here is an error\.
 .TP
 \f[B]\f[CB]\-\-state\f[B] \f[BI]dir\f[B]\f[R]
 State directory: the kernel cache, generated initrds and boot markers\.
@@ -123,32 +184,33 @@ Defaults to \f[I]/var/lib/boot\-manager\f[R]\.
 Kernel source directory\. Defaults to \f[I]/usr/lib/kernels\f[R]\.
 .TP
 \f[B]\f[CB]\-\-offline\f[B]\f[R]
-The image\-build pass, for composing a bootable image rather than updating a
-running system\. There is no running kernel, so the keep\-set is ensured and
-nothing is reaped; and the kernel is read out of its image with
+The image\-build pass, for composing a bootable image instead of updating
+a running system\. There's no running kernel, so the keep\-set is ensured
+and nothing is reaped\. And the kernel is read out of its image with
 fsck\.erofs(1) instead of being loop\-mounted, which an unprivileged image
-composer running in a user namespace cannot do\.
+composer running in a user namespace can't do\.
 .IP
-Point \f[CR]\-\-usr\f[R], \f[CR]\-\-state\f[R] and the configuration's \f[I]boot_root\f[R] into the tree
-being composed\. Both \f[I]entry_token\f[R] and \f[I]cmdline\f[R] must be set in the
-configuration: offline there is no fallback to \f[I]/etc/machine\-id\f[R] and
-\f[I]/etc/kernel/cmdline\f[R], which would bake the build host's identity and root
-device into somebody else's image\.
+Point \f[CR]\-\-usr\f[R], \f[CR]\-\-state\f[R] and the configuration's \f[I]boot_root\f[R] into the
+tree being composed\. Both \f[I]entry_token\f[R] and \f[I]cmdline\f[R] must be set in the
+configuration\. Offline, there is no fallback to \f[I]/etc/machine\-id\f[R] and
+\f[I]/etc/kernel/cmdline\f[R]: those belong to the build host, and falling back
+to them would bake its identity and root device into somebody else's
+image\.
 .IP
-With tier \f[CR]none\f[R] only \f[I]vmlinuz\f[R] is read out of the image\. With tier
-\f[CR]host\f[R] the kernel's module tree is read out as well, for the generator to
-build from, and removed again when the pass ends: it stands in for the
+With tier \f[CR]none\f[R], only \f[I]vmlinuz\f[R] is read out of the image\. With tier
+\f[CR]host\f[R], the kernel's module tree is read out as well, for the generator
+to build from, and removed again when the pass ends\. It stands in for the
 module mount a running system gets, and would otherwise sit uncompressed
-in the image beside the kernel image it came from\. The generated initrd
+in the image next to the kernel image it came from\. The generated initrd
 stays cached under \f[CR]\-\-state\f[R], so the composed system's first \f[CR]update\f[R]
-reuses it rather than generating again\.
+reuses it instead of generating it again\.
 .TP
 \f[B]\f[CB]\-\-sysroot\f[B] \f[BI]dir\f[B]\f[R]
 The root filesystem the pass is for, substituted for \f[CR]{sysroot}\f[R] in the
 initrd \f[I]template\f[R]\. Defaults to \f[I]/\f[R]\. With \f[CR]\-\-offline\f[R], a template that
-names \f[CR]{sysroot}\f[R] requires it: \f[I]/\f[R] is then the build host, and an initrd
-generated from the build host's own tooling and configuration is an
-initrd for the wrong system\. The pass is refused before it starts\.
+names \f[CR]{sysroot}\f[R] requires it\. Offline, \f[I]/\f[R] is the build host, and an
+initrd generated from the build host's own tooling and configuration is
+an initrd for the wrong system\. The pass is refused before it starts\.
 
 .SS "mount\-modules"
 .TP
@@ -161,8 +223,8 @@ Where the module tree is served\. Defaults to \f[I]/lib/modules\f[R]\.
 .SS "report\-booted"
 .TP
 \f[B]\f[CB]\-\-config\f[B] \f[BI]path\f[B]\f[R]
-Configuration file, as for \f[CR]update\f[R]; its \f[I]entry_token\f[R] names the saved
-default's entries\.
+Configuration file, same as for \f[CR]update\f[R]\. Its \f[I]entry_token\f[R] names the
+saved default's entries\.
 .TP
 \f[B]\f[CB]\-\-state\f[B] \f[BI]dir\f[B]\f[R]
 State directory\. Defaults to \f[I]/var/lib/boot\-manager\f[R]\.
@@ -177,9 +239,10 @@ Kernel source directory, read for the per\-type tips\. Defaults to
 Success\.
 .TP
 \f[B]\f[CB]1\f[B]\f[R]
-Failure; the reason is printed to standard error\. A pass that could not
-determine the running kernel and therefore skipped reaping is \f[B]not\f[R] a
-failure: it succeeds and says what it skipped\.
+Failure, with the reason on standard error\. An unknown subcommand or flag
+is a failure too\. A pass that couldn't determine the running kernel, and
+therefore skipped reaping, is \f[B]not\f[R] a failure: it succeeds, and says
+what it skipped\.
 
 .SH "FILES"
 .TP
@@ -187,38 +250,39 @@ failure: it succeeds and says what it skipped\.
 Configuration; see boot\-manager\.toml(5)\.
 .TP
 \f[B]\f[BI]/usr/lib/kernels/\f[B]\f[R]
-Kernel source, installed by the kernel package: one \f[I]<kver>\.erofs\f[R] image, its
-\f[I]<kver>\.meta\f[R] sidecar, an optional \f[I]<kver>\.erofs\.sig\f[R] and
-\f[I]<kver>\.devel\.erofs\f[R], and a \f[I]default\-<type>\f[R] symlink naming each type's
-current tip\. Read\-only to \f[CR]boot\-manager\f[R]\.
+Kernel source, installed by the kernel package: one \f[I]<kver>\.erofs\f[R]
+image, its \f[I]<kver>\.meta\f[R] sidecar, an optional \f[I]<kver>\.erofs\.sig\f[R] and
+\f[I]<kver>\.devel\.erofs\f[R], and a \f[I]default\-<type>\f[R] symlink naming each
+type's current tip\. Read\-only to \f[CR]boot\-manager\f[R]\.
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/kernels/<kver>/\f[B]\f[R]
-The copied\-out image and its mount points \-\- the durable cache that lets a
-kept kernel outlive the \f[I]/usr\f[R] it came from\.
+The copied\-out image and its mount points\. This is the durable cache that
+lets a kept kernel outlive the \f[I]/usr\f[R] it came from\.
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/kernels/<kver>/tree/lib/modules/<kver>\f[B]\f[R]
 A symlink to that kernel's module tree, handed to the initrd generator as
 \f[CR]{modules_dir}\f[R]\.
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/initrds/<kver>/\f[B]\f[R]
-Host\-generated initrds, keyed by an inputs hash\.
+Host\-generated initrds, keyed by a hash of their inputs\.
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/booted/<kver>\f[B]\f[R]
-Successful\-boot markers written by \f[CR]boot\-manager report\-booted\f[R]\.
+Successful\-boot markers, written by \f[CR]boot\-manager report\-booted\f[R]\.
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/default\-seeded\f[B]\f[R]
-The kver \f[CR]boot\-manager\f[R] last wrote as the loader's saved default\. A user's
-menu pick lands in the same firmware variable, so this record is what tells
-the two apart: a saved default still matching it follows the tip as the tip
-moves, one that differs is a deliberate pick and is left alone\.
+The kver \f[CR]boot\-manager\f[R] last wrote as the loader's saved default\. A
+user's menu pick lands in the same firmware variable, so this record is
+how the two are told apart\. A saved default that still matches it follows
+the tip as the tip moves\. One that differs is a deliberate pick, and is
+left alone\.
 .TP
 \f[B]\f[BI]$BOOT/loader/entries/<token>\-<kver>\.conf\f[B]\f[R]
-The boot entries written per kept kernel, with the kernel and initrd copies
-under \f[I]$BOOT/<token>/<kver>/\f[R]\.
+The boot entries written per kept kernel, with the kernel and initrd
+copies under \f[I]$BOOT/<token>/<kver>/\f[R]\.
 .TP
 \f[B]\f[BI]/usr/lib/systemd/system/boot\-manager\-update\.service\f[B]\f[R]
 Runs \f[CR]update\f[R] on demand, started by whatever installed a kernel\. Not
-enabled: it has no \f[I][Install]\f[R] section and nothing runs it at boot\.
+enabled: it has no \f[I][Install]\f[R] section, and nothing runs it at boot\.
 .TP
 \f[B]\f[BI]/usr/lib/systemd/system/boot\-manager\-modules\.service\f[B]\f[R]
 Runs \f[CR]mount\-modules\f[R] early in every boot\.
@@ -228,7 +292,8 @@ Runs \f[CR]report\-booted\f[R] once the boot is assessed good\.
 
 .SH "EXAMPLES"
 .PP
-Reconcile the menu after a kernel package transaction, showing the work:
+A kernel package transaction just finished, and you want to see the menu
+reconciled step by step:
 .RS
 .PP
 .nf
@@ -236,7 +301,8 @@ boot\-manager update \-v
 .fi
 .RE
 .PP
-Seed a freshly composed image so it boots itself:
+Seed a freshly composed image so it boots itself\. Everything points into the
+image tree, never at the host:
 .RS
 .PP
 .nf
