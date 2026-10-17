@@ -312,7 +312,7 @@ fn offline_without(missing: &str) -> (Output, TempDir) {
         text.push_str("cmdline = \"root=LABEL=r ro\"\n");
     }
     std::fs::write(&cfg, text).unwrap();
-    let out = run(&[
+    let mut args = vec![
         "update",
         "--offline",
         "--config",
@@ -321,7 +321,11 @@ fn offline_without(missing: &str) -> (Output, TempDir) {
         state.path().to_str().unwrap(),
         "--usr",
         usr.path().to_str().unwrap(),
-    ]);
+    ];
+    if missing != "sysroot" {
+        args.extend(["--sysroot", usr.path().to_str().unwrap()]);
+    }
+    let out = run(&args);
     (out, boot)
 }
 
@@ -340,6 +344,17 @@ fn offline_refuses_the_build_hosts_cmdline() {
     assert!(!out.status.success());
     let text = stderr(&out);
     assert!(text.contains("--offline needs cmdline"), "{text}");
+    assert!(std::fs::read_dir(boot.path()).unwrap().next().is_none(), "the pass started anyway");
+}
+
+/// Early microcode comes from the sysroot's firmware tree; the build host's
+/// would be the wrong images for somebody else's machine.
+#[test]
+fn offline_refuses_the_build_hosts_microcode() {
+    let (out, boot) = offline_without("sysroot");
+    assert!(!out.status.success());
+    let text = stderr(&out);
+    assert!(text.contains("--offline needs --sysroot: early microcode"), "{text}");
     assert!(std::fs::read_dir(boot.path()).unwrap().next().is_none(), "the pass started anyway");
 }
 

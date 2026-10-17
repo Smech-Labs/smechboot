@@ -100,6 +100,12 @@ a setting.
     string. Required, and rejected when empty, if the tier is `host`. Ignored
     otherwise. See "Writing a template" below.
 
+`microcode` *string*
+:   `early` or `none`. Default: `early`. With `early`, every entry's initrd
+    starts with an uncompressed cpio holding the CPU microcode found under
+    *\<sysroot\>/usr/lib/firmware/intel-ucode* and *amd-ucode*, whatever the
+    tier. See "Where does microcode come from?" below.
+
 ## Which tier do I want?
 
 If your kernel can find and mount its root filesystem on its own, you don't
@@ -108,7 +114,8 @@ module, you need one, and you want `host`.
 
 `none`
 :   No initrd. Entries carry no *initrd* line, and firmware boots the kernel
-    directly. This is the default.
+    directly. This is the default. With early microcode, the entry does get
+    an *initrd* line, and the initrd is the microcode cpio alone.
 
 `host`
 :   Generate an initrd on this machine, by running *template*.
@@ -119,8 +126,10 @@ module, you need one, and you want `host`.
 ## Writing a template
 
 `boot-manager` knows nothing about any particular generator. dracut,
-mkinitcpio or a script of your own all drop in here. Choosing the flags,
-including whether to bundle early microcode, is the template's business.
+mkinitcpio or a script of your own all drop in here. Choosing the flags is
+the template's business. Leave early microcode out of them, though
+(dracut's `--no-early-microcode`): `boot-manager` puts its own in front, and
+a second copy only costs space.
 
 These placeholders are substituted per kernel:
 
@@ -141,6 +150,25 @@ keyed by (*kver*, *template*). Change the template, and the next pass
 regenerates and reaps what it superseded. The key is taken before
 substitution, so a compose-time pass and the composed system's own passes
 share it.
+
+## Where does microcode come from?
+
+From whatever packages put in *\<sysroot\>/usr/lib/firmware/intel-ucode* and
+*amd-ucode*. Every Intel image goes into *kernel/x86/microcode/GenuineIntel.bin*
+and every AMD container into *AuthenticAMD.bin*, and the kernel picks out the
+one for the CPU it's running on. All of them, not just this machine's: a
+disk moves between machines, and an image is composed for machines nobody
+has seen yet.
+
+The cpio goes in front of the tier's initrd, and with tier `none` it is the
+whole initrd. The kernel finds no */init* in it and mounts root itself, the
+same way it would with no initrd at all.
+
+Nothing is installed? Then nothing is prepended, and the entry is what the
+tier alone makes. The combined initrd is cached under
+*/var/lib/boot-manager/initrds/\<kver\>/ucode/*, keyed by the tier's key and
+the microcode bytes, so a microcode package update reaches every kept
+kernel's entry on the next `update`.
 
 ## How does boot counting fit in?
 
@@ -178,6 +206,10 @@ Yes. The compose pass reads the kernel's module tree out of its image for the
 generator, and removes it when the pass ends. A *template* that names
 `{sysroot}` then needs `update --sysroot`, since */* is the build host, not
 the image. `boot-manager` refuses the pass without it.
+
+Early microcode needs `--sysroot` offline too, on every tier, for the same
+reason: the build host's microcode isn't the image's. Set
+`microcode = "none"` if you really want an offline pass without one.
 
 *boot_root* should point into the tree being composed too, just like `--usr`
 and `--state`.

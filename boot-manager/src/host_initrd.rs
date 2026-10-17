@@ -5,7 +5,8 @@
 //! `{sysroot}` -- which `resolve` substitutes and hands to a [`Generator`] to
 //! run. dracut,
 //! mkinitcpio, or a bespoke script all drop in with zero code here; picking the
-//! flags (including whether to bundle early microcode) is the template's job.
+//! flags is the template's job. Early microcode is not: [`crate::microcode`]
+//! prepends it to whatever this tier resolves.
 //!
 //! Generated initrds are cached under `<state>/initrds/<kver>/<key>.img`, keyed
 //! by an inputs hash of `(kver, template)`. A unique `<kver>` already pins the

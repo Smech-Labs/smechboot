@@ -288,12 +288,16 @@ that is not ours says which kernel to boot, and a one-shot would override it.
   `update` regenerates only on a cache miss and the ESP write stays a cheap
   byte-copy off the boot-critical path. The ESP keeps that key beside its copy
   (`$BOOT/<token>/<kver>/initrd.key`) and recopies when it changes, so a new
-  template reaches kernels already on the menu. A microcode package update
-  alone does not change the key and does not rebuild. An initrd is a *derived* artifact: its durability follows
+  template reaches kernels already on the menu. An initrd is a *derived* artifact: its durability follows
   module durability (section 1.3), so it needs no store of its own beyond the
-  `/var` cache and the ESP copy. Early microcode (`*-ucode.cpio` first) is
-  bundled by whichever tier produces the artifact (the host template, or the
-  compose-time UKI assembler); `EspWriter` only places bytes.
+  `/var` cache and the ESP copy. Early microcode is a layer over every tier,
+  not a template flag: boot-manager builds one uncompressed cpio from
+  `{sysroot}/usr/lib/firmware/{intel,amd}-ucode` and prepends it to what the
+  tier resolves -- for tier *none* it is the whole initrd, and the kernel,
+  finding no `/init`, mounts root itself. The combined image is cached under
+  `initrds/<kver>/ucode/`, keyed by the tier's key and the microcode bytes, so a
+  microcode package update changes the key and recopies every kept entry.
+  `EspWriter` only places bytes.
 - **Install-time trigger.** A package post-transaction step calls
   `boot-manager update` so a freshly installed kernel (rule d) appears in the
   menu immediately, not at the next unrelated invocation.

@@ -211,6 +211,9 @@ initrd \f[I]template\f[R]\. Defaults to \f[I]/\f[R]\. With \f[CR]\-\-offline\f[R
 names \f[CR]{sysroot}\f[R] requires it\. Offline, \f[I]/\f[R] is the build host, and an
 initrd generated from the build host's own tooling and configuration is
 an initrd for the wrong system\. The pass is refused before it starts\.
+Early microcode is read from \f[I]<dir>/usr/lib/firmware\f[R], so offline it
+requires \f[CR]\-\-sysroot\f[R] on every tier, unless the configuration sets
+\f[CR]microcode = "none"\f[R]\.
 
 .SS "mount\-modules"
 .TP

@@ -99,6 +99,12 @@ Which initrd strategy \f[CR]update\f[R] drives: \f[CR]none\f[R], \f[CR]host\f[R]
 The generator command line for tier \f[CR]host\f[R], as an argv, not a shell
 string\. Required, and rejected when empty, if the tier is \f[CR]host\f[R]\. Ignored
 otherwise\. See "Writing a template" below\.
+.TP
+\f[B]\f[CB]microcode\f[B] \f[BI]string\f[B]\f[R]
+\f[CR]early\f[R] or \f[CR]none\f[R]\. Default: \f[CR]early\f[R]\. With \f[CR]early\f[R], every entry's initrd
+starts with an uncompressed cpio holding the CPU microcode found under
+\f[I]<sysroot>/usr/lib/firmware/intel\-ucode\f[R] and \f[I]amd\-ucode\f[R], whatever the
+tier\. See "Where does microcode come from?" below\.
 
 .SS "Which tier do I want?"
 .PP
@@ -108,7 +114,8 @@ module, you need one, and you want \f[CR]host\f[R]\.
 .TP
 \f[B]\f[CB]none\f[B]\f[R]
 No initrd\. Entries carry no \f[I]initrd\f[R] line, and firmware boots the kernel
-directly\. This is the default\.
+directly\. This is the default\. With early microcode, the entry does get
+an \f[I]initrd\f[R] line, and the initrd is the microcode cpio alone\.
 .TP
 \f[B]\f[CB]host\f[B]\f[R]
 Generate an initrd on this machine, by running \f[I]template\f[R]\.
@@ -119,8 +126,10 @@ Reserved\. Not implemented yet, and selecting it is an error\.
 .SS "Writing a template"
 .PP
 \f[CR]boot\-manager\f[R] knows nothing about any particular generator\. dracut,
-mkinitcpio or a script of your own all drop in here\. Choosing the flags,
-including whether to bundle early microcode, is the template's business\.
+mkinitcpio or a script of your own all drop in here\. Choosing the flags is
+the template's business\. Leave early microcode out of them, though
+(dracut's \f[CR]\-\-no\-early\-microcode\f[R]): \f[CR]boot\-manager\f[R] puts its own in front, and
+a second copy only costs space\.
 .PP
 These placeholders are substituted per kernel:
 .RS
@@ -146,6 +155,25 @@ keyed by (\f[I]kver\f[R], \f[I]template\f[R])\. Change the template, and the nex
 regenerates and reaps what it superseded\. The key is taken before
 substitution, so a compose\-time pass and the composed system's own passes
 share it\.
+
+.SS "Where does microcode come from?"
+.PP
+From whatever packages put in \f[I]<sysroot>/usr/lib/firmware/intel\-ucode\f[R] and
+\f[I]amd\-ucode\f[R]\. Every Intel image goes into \f[I]kernel/x86/microcode/GenuineIntel\.bin\f[R]
+and every AMD container into \f[I]AuthenticAMD\.bin\f[R], and the kernel picks out the
+one for the CPU it's running on\. All of them, not just this machine's: a
+disk moves between machines, and an image is composed for machines nobody
+has seen yet\.
+.PP
+The cpio goes in front of the tier's initrd, and with tier \f[CR]none\f[R] it is the
+whole initrd\. The kernel finds no \f[I]/init\f[R] in it and mounts root itself, the
+same way it would with no initrd at all\.
+.PP
+Nothing is installed? Then nothing is prepended, and the entry is what the
+tier alone makes\. The combined initrd is cached under
+\f[I]/var/lib/boot\-manager/initrds/<kver>/ucode/\f[R], keyed by the tier's key and
+the microcode bytes, so a microcode package update reaches every kept
+kernel's entry on the next \f[CR]update\f[R]\.
 
 .SS "How does boot counting fit in?"
 .PP
@@ -183,6 +211,10 @@ Yes\. The compose pass reads the kernel's module tree out of its image for the
 generator, and removes it when the pass ends\. A \f[I]template\f[R] that names
 \f[CR]{sysroot}\f[R] then needs \f[CR]update \-\-sysroot\f[R], since \f[I]/\f[R] is the build host, not
 the image\. \f[CR]boot\-manager\f[R] refuses the pass without it\.
+.PP
+Early microcode needs \f[CR]\-\-sysroot\f[R] offline too, on every tier, for the same
+reason: the build host's microcode isn't the image's\. Set
+\f[CR]microcode = "none"\f[R] if you really want an offline pass without one\.
 .PP
 \f[I]boot_root\f[R] should point into the tree being composed too, just like \f[CR]\-\-usr\f[R]
 and \f[CR]\-\-state\f[R]\.

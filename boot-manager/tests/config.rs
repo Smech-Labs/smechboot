@@ -38,6 +38,15 @@ fn empty_config_is_all_defaults() {
     assert_eq!(cfg.extra, 3);
     assert_eq!(cfg.initrd.tier, InitrdTier::None);
     assert!(cfg.initrd.template.is_empty());
+    assert!(cfg.initrd.microcode, "early microcode is on unless a config says otherwise");
+}
+
+#[test]
+fn each_microcode_keyword_parses_and_a_typo_is_refused() {
+    assert!(Config::parse("[initrd]\nmicrocode = \"early\"").unwrap().initrd.microcode);
+    assert!(!Config::parse("[initrd]\nmicrocode = \"none\"").unwrap().initrd.microcode);
+    let err = Config::parse("[initrd]\nmicrocode = \"off\"").unwrap_err();
+    assert!(err.contains("unknown microcode mode"), "{err}");
 }
 
 #[test]

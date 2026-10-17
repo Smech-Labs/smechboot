@@ -26,7 +26,7 @@ use boot_manager::vlog;
 use boot_manager::manager::list_or_none;
 use boot_manager::{
     mount_running_modules, CommandGenerator, EfiVarEntryDefault,
-    HostInitrd, InitrdBackend, Manager, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
+    HostInitrd, InitrdBackend, Manager, Microcode, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
     SystemdBootConfig, SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
     VERSION,
 };
@@ -89,6 +89,9 @@ usage:
       for {{sysroot}} in the host initrd template (default /). Offline, a
       template that names {{sysroot}} requires it: the generator would
       otherwise build from the build host's own tooling and config.
+      Early microcode is read from <sysroot>/usr/lib/firmware, so
+      offline it requires --sysroot too, unless the config sets
+      [initrd] microcode = \"none\".
 
   boot-manager mount-modules [--state <dir>] [--modules-root <dir>]
       Serve the running kernel's modules from the cache at
@@ -258,8 +261,8 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     Ok(report)
 }
 
-/// Build the configured initrd tier. Production always wires
-/// [`CommandGenerator`] behind the host tier.
+/// Build the configured initrd tier, wrapped in the early-microcode layer.
+/// Production always wires [`CommandGenerator`] behind the host tier.
 ///
 /// A tier that cannot work in this mode is rejected here rather than on first
 /// use: resolving happens per kernel, well after the pass has imported and
@@ -269,10 +272,10 @@ fn build_initrd(
     state: &str,
     sysroot: Option<&str>,
     offline: bool,
-) -> Result<InitrdBackend<CommandGenerator>, String> {
-    match cfg.initrd.tier {
-        InitrdTier::Thin => Err("initrd tier is \"thin\", which is not yet implemented".to_string()),
-        InitrdTier::None => Ok(InitrdBackend::None(NoInitrd)),
+) -> Result<Microcode<InitrdBackend<CommandGenerator>>, String> {
+    let tier = match cfg.initrd.tier {
+        InitrdTier::Thin => return Err("initrd tier is \"thin\", which is not yet implemented".to_string()),
+        InitrdTier::None => InitrdBackend::None(NoInitrd),
         InitrdTier::Host => {
             // The same safety property as entry_token and cmdline: offline, "/"
             // is the build host, and an initrd built from its dracut modules
@@ -283,12 +286,22 @@ fn build_initrd(
                             and / is the build host, not the image"
                     .to_string());
             }
-            Ok(InitrdBackend::Host(
+            InitrdBackend::Host(
                 HostInitrd::new(state.to_string(), cfg.initrd.template.clone(), CommandGenerator)
                     .with_sysroot(sysroot.unwrap_or("/")),
-            ))
+            )
         }
+    };
+    if !cfg.initrd.microcode {
+        return Ok(Microcode::disabled(tier));
     }
+    if offline && sysroot.is_none() {
+        return Err("--offline needs --sysroot: early microcode is read from \
+                    {sysroot}/usr/lib/firmware, and / is the build host, not the image \
+                    (or set [initrd] microcode = \"none\")"
+            .to_string());
+    }
+    Ok(Microcode::new(tier, state.to_string(), sysroot.unwrap_or("/")))
 }
 
 /// A live system's entry token, falling back to the kernel-install location

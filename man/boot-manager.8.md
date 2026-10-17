@@ -211,6 +211,9 @@ it writes the marker and leaves the default alone.
     names `{sysroot}` requires it. Offline, */* is the build host, and an
     initrd generated from the build host's own tooling and configuration is
     an initrd for the wrong system. The pass is refused before it starts.
+    Early microcode is read from *\<dir\>/usr/lib/firmware*, so offline it
+    requires `--sysroot` on every tier, unless the configuration sets
+    `microcode = "none"`.
 
 ## mount-modules
 

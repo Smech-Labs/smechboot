@@ -20,6 +20,7 @@
 //! [initrd]
 //! tier     = "host"                    # none | host | thin
 //! template = ["dracut", "--sysroot", "{sysroot}", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{output}"]
+//! microcode = "early"                  # early | none; early is the default
 //! ```
 
 use std::path::PathBuf;
@@ -63,6 +64,9 @@ pub struct InitrdConfig {
     /// Host-tier command template; `{kver}`/`{modules_dir}`/`{output}`/
     /// `{sysroot}` are substituted per kernel. Ignored by the other tiers.
     pub template: Vec<String>,
+    /// Prepend an early microcode cpio from `{sysroot}/usr/lib/firmware` to
+    /// every entry's initrd (see [`crate::microcode`]), on any tier.
+    pub microcode: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,7 +98,7 @@ impl Default for Config {
             timeout: 5,
             extra: 3,
             tries: 3,
-            initrd: InitrdConfig { tier: InitrdTier::None, template: Vec::new() },
+            initrd: InitrdConfig { tier: InitrdTier::None, template: Vec::new(), microcode: true },
         }
     }
 }
@@ -132,6 +136,7 @@ impl Config {
                 (false, "tries") => cfg.tries = parse_int(val, n)?,
                 (true, "tier") => cfg.initrd.tier = parse_tier(&unquote(val, n)?, n)?,
                 (true, "template") => cfg.initrd.template = parse_array(val, n)?,
+                (true, "microcode") => cfg.initrd.microcode = parse_microcode(&unquote(val, n)?, n)?,
                 (true, k) => return Err(format!("line {n}: unknown key {k:?} in [initrd]")),
                 (false, k) => return Err(format!("line {n}: unknown key {k:?}")),
             }
@@ -164,6 +169,14 @@ fn parse_tier(s: &str, n: usize) -> Result<InitrdTier, String> {
         "host" => Ok(InitrdTier::Host),
         "thin" => Ok(InitrdTier::Thin),
         other => Err(format!("line {n}: unknown initrd tier {other:?} (none|host|thin)")),
+    }
+}
+
+fn parse_microcode(s: &str, n: usize) -> Result<bool, String> {
+    match s {
+        "early" => Ok(true),
+        "none" => Ok(false),
+        other => Err(format!("line {n}: unknown microcode mode {other:?} (early|none)")),
     }
 }
 
