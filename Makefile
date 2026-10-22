@@ -78,7 +78,7 @@ install: build install-aux
 	$(INSTALL) -D -m 0644 COPYING $(DESTDIR)$(DOCDIR)/COPYING
 
 install-aux:
-	@for f in systemd/*.service; do \
+	@for f in systemd/*.service systemd/*.d/*.conf; do \
 		test -e "$$f" || continue; \
 		$(INSTALL) -D -m 0644 "$$f" $(DESTDIR)$(UNITDIR)/$${f#systemd/} || exit 1; \
 	done
