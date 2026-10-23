@@ -333,6 +333,7 @@ fn systemd_boot_esp(
             entry_token,
             cmdline,
             timeout: cfg.timeout,
+            logo_text: cfg.logo_text,
             tries: cfg.tries,
             name: target_release_name(usr),
         },

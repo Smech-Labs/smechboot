@@ -12,6 +12,7 @@ fn esp(current: Option<String>) -> SystemdBootEsp<MemoryEntryDefault> {
         entry_token: "tok".into(),
         cmdline: String::new(),
         timeout: 0,
+        logo_text: true,
         tries: 3,
         name: None,
     };

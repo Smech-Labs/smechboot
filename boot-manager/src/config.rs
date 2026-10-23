@@ -5,7 +5,8 @@
 //! `toml` dependency, matching [`crate::meta`]): top-level `key = value` lines,
 //! one `[initrd]` section, `#` comments (full-line or after a value; a `#`
 //! inside quotes is literal), and blank lines. Values are
-//! quoted strings, bare integers, or a single-line array of quoted strings.
+//! quoted strings, bare integers, `true`/`false`, or a single-line array of
+//! quoted strings.
 //! Unknown keys and sections are errors -- a typo in boot config should fail
 //! loudly, not silently drop a setting.
 //!
@@ -14,6 +15,7 @@
 //! cmdline     = "root=LABEL=root ro"   # optional; else /etc/kernel/cmdline
 //! entry_token = "abcd..."              # optional; else /etc/machine-id
 //! timeout     = 5
+//! logo_text   = true                   # loader.conf logo-text yes|no
 //! extra       = 3
 //! tries       = 3                      # boot-counting attempts; 0 disables
 //!
@@ -79,6 +81,9 @@ pub struct Config {
     pub cmdline: Option<String>,
     /// `loader.conf` menu timeout, seconds.
     pub timeout: u32,
+    /// `loader.conf` `logo-text`: with the menu hidden, systemd-boot names the
+    /// booting entry under the firmware logo and waits for Esc.
+    pub logo_text: bool,
     /// Retention X: extra previously-booted kernels to keep per type.
     pub extra: usize,
     /// Boot-counting attempts stamped into a new entry, or 0 to disable.
@@ -96,6 +101,7 @@ impl Default for Config {
             entry_token: None,
             cmdline: None,
             timeout: 5,
+            logo_text: true,
             extra: 3,
             tries: 3,
             initrd: InitrdConfig { tier: InitrdTier::None, template: Vec::new(), microcode: true },
@@ -132,6 +138,7 @@ impl Config {
                 (false, "entry_token") => cfg.entry_token = Some(unquote(val, n)?),
                 (false, "cmdline") => cfg.cmdline = Some(unquote(val, n)?),
                 (false, "timeout") => cfg.timeout = parse_int(val, n)?,
+                (false, "logo_text") => cfg.logo_text = parse_bool(val, n)?,
                 (false, "extra") => cfg.extra = parse_int(val, n)?,
                 (false, "tries") => cfg.tries = parse_int(val, n)?,
                 (true, "tier") => cfg.initrd.tier = parse_tier(&unquote(val, n)?, n)?,
@@ -161,6 +168,14 @@ fn unquote(val: &str, n: usize) -> Result<String, String> {
 
 fn parse_int<T: std::str::FromStr>(val: &str, n: usize) -> Result<T, String> {
     val.parse().map_err(|_| format!("line {n}: expected an integer, got {val:?}"))
+}
+
+fn parse_bool(val: &str, n: usize) -> Result<bool, String> {
+    match val {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!("line {n}: expected true or false, got {other:?}")),
+    }
 }
 
 fn parse_tier(s: &str, n: usize) -> Result<InitrdTier, String> {

@@ -32,6 +32,7 @@ fn cfg(boot: &Path) -> SystemdBootConfig {
         entry_token: "abcd".to_string(),
         cmdline: "root=LABEL=root ro".to_string(),
         timeout: 5,
+        logo_text: true,
         tries: 0,
         name: None,
     }
@@ -89,7 +90,7 @@ fn ensure_writes_entry_images_and_loader_conf_idempotently() {
     // `default @saved` boots the last-booted entry wherever no default is saved.
     assert_eq!(
         fs::read_to_string(boot.path().join("loader/loader.conf")).unwrap(),
-        "default @saved\ntimeout 5\n"
+        "default @saved\ntimeout 5\nlogo-text yes\n"
     );
 
     // Second pass is a no-op (no panic, files unchanged).
@@ -685,8 +686,8 @@ fn release_name_reads_version_codename() {
     assert_eq!(release_name("VERSION_CODENAME=a b\n"), None);
 }
 
-/// An administrator's loader.conf lines are theirs: only `default` and
-/// `timeout` are rewritten, and `editor no` keeps the cmdline editor off.
+/// An administrator's loader.conf lines are theirs: only `default`, `timeout`
+/// and `logo-text` are rewritten, and `editor no` keeps the cmdline editor off.
 #[test]
 fn loader_conf_keeps_the_administrators_lines() {
     let boot = tempdir().unwrap();
@@ -694,13 +695,31 @@ fn loader_conf_keeps_the_administrators_lines() {
     let k = Kernel::new("6.18.2-stable", "stable", 2);
     let vmlinuz = staged_kernel(cache.path(), &k.kver);
     let conf = boot.path().join("loader/loader.conf");
-    write(&conf, b"# site policy\ndefault other-*\neditor no\ntimeout 30\nconsole-mode max\n");
+    write(&conf, b"# site policy\ndefault other-*\neditor no\ntimeout 30\nlogo-text no\nconsole-mode max\n");
 
     let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
     esp.ensure(&k, &vmlinuz, None).unwrap();
 
     assert_eq!(
         fs::read_to_string(&conf).unwrap(),
-        "default @saved\ntimeout 5\n# site policy\neditor no\nconsole-mode max\n"
+        "default @saved\ntimeout 5\nlogo-text yes\n# site policy\neditor no\nconsole-mode max\n"
     );
+}
+
+/// `logo_text = false` writes `logo-text no` rather than leaving the line out,
+/// so a `yes` from an earlier pass does not survive the rewrite.
+#[test]
+fn logo_text_off_is_written_as_no() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let conf = boot.path().join("loader/loader.conf");
+    write(&conf, b"default @saved\ntimeout 0\nlogo-text yes\n");
+    let config = SystemdBootConfig { timeout: 0, logo_text: false, ..cfg(boot.path()) };
+
+    let mut esp = SystemdBootEsp::new(config, MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    assert_eq!(fs::read_to_string(&conf).unwrap(), "default @saved\ntimeout 0\nlogo-text no\n");
 }

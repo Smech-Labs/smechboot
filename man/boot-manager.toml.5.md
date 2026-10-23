@@ -73,9 +73,16 @@ a setting.
 
 `timeout` *integer*
 :   Menu timeout in seconds, written to *\<boot_root\>/loader/loader.conf*.
-    Only the *default* and *timeout* lines of that file belong to
-    `boot-manager`. Any other line an administrator adds is kept. Default:
+    Only the *default*, *timeout* and *logo-text* lines of that file belong
+    to `boot-manager`. Any other line an administrator adds is kept. Default:
     `5`.
+
+`logo_text` *boolean*
+:   Written to *loader.conf* as *logo-text yes* or *logo-text no*. With the
+    menu hidden (`timeout = 0`), systemd-boot then draws the title of the
+    entry it's about to boot under the firmware logo and waits a moment for
+    Esc. Without it a hidden menu waits about 100 ms, too short for anyone to
+    open it. It does nothing while the menu is shown. Default: `true`.
 
 `extra` *integer*
 :   How many *additional* previously booted kernels to keep per kernel type,

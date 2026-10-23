@@ -9,7 +9,7 @@
 //! Layout (kernel-install conventions):
 //!
 //! ```text
-//! $BOOT/loader/loader.conf                     default @saved + timeout; other lines kept
+//! $BOOT/loader/loader.conf                     default, timeout, logo-text; other lines kept
 //! $BOOT/loader/entries/<token>-<kver>.conf     one BLS Type 1 entry per kernel
 //! $BOOT/<token>/<kver>/linux                    vmlinuz copy
 //! $BOOT/<token>/<kver>/initrd                   initrd copy (microcode prepended)
@@ -83,6 +83,8 @@ pub struct SystemdBootConfig {
     pub cmdline: String,
     /// `loader.conf` menu timeout, in seconds.
     pub timeout: u32,
+    /// `loader.conf` `logo-text yes` or `no`.
+    pub logo_text: bool,
     /// Boot-counting tries stamped into a fresh entry's filename. 0 disables
     /// counting -- the right setting for a loader that does not implement it,
     /// which today is every loader except systemd-boot.
@@ -228,13 +230,17 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
         )
     }
 
-    /// Our two lines first, then every line of `existing` that is not one of
-    /// them -- an administrator's `editor no` must survive the rewrite.
+    /// Our lines first, then every line of `existing` that is not one of them
+    /// -- an administrator's `editor no` must survive the rewrite.
     fn loader_conf_contents(&self, existing: &str) -> String {
-        let mut out = format!("default @saved\ntimeout {}\n", self.cfg.timeout);
+        let mut out = format!(
+            "default @saved\ntimeout {}\nlogo-text {}\n",
+            self.cfg.timeout,
+            if self.cfg.logo_text { "yes" } else { "no" }
+        );
         for line in existing.lines() {
             let key = line.split_whitespace().next();
-            if !matches!(key, Some("default" | "timeout")) {
+            if !matches!(key, Some("default" | "timeout" | "logo-text")) {
                 out.push_str(line);
                 out.push('\n');
             }

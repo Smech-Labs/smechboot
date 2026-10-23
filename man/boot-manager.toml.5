@@ -73,9 +73,16 @@ is joined with single spaces\. No default\.
 .TP
 \f[B]\f[CB]timeout\f[B] \f[BI]integer\f[B]\f[R]
 Menu timeout in seconds, written to \f[I]<boot_root>/loader/loader\.conf\f[R]\.
-Only the \f[I]default\f[R] and \f[I]timeout\f[R] lines of that file belong to
-\f[CR]boot\-manager\f[R]\. Any other line an administrator adds is kept\. Default:
+Only the \f[I]default\f[R], \f[I]timeout\f[R] and \f[I]logo\-text\f[R] lines of that file belong
+to \f[CR]boot\-manager\f[R]\. Any other line an administrator adds is kept\. Default:
 \f[CR]5\f[R]\.
+.TP
+\f[B]\f[CB]logo_text\f[B] \f[BI]boolean\f[B]\f[R]
+Written to \f[I]loader\.conf\f[R] as \f[I]logo\-text yes\f[R] or \f[I]logo\-text no\f[R]\. With the
+menu hidden (\f[CR]timeout = 0\f[R]), systemd\-boot then draws the title of the
+entry it's about to boot under the firmware logo and waits a moment for
+Esc\. Without it a hidden menu waits about 100 ms, too short for anyone to
+open it\. It does nothing while the menu is shown\. Default: \f[CR]true\f[R]\.
 .TP
 \f[B]\f[CB]extra\f[B] \f[BI]integer\f[B]\f[R]
 How many \f[I]additional\f[R] previously booted kernels to keep per kernel type,

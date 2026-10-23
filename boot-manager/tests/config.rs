@@ -11,6 +11,7 @@ boot_root   = "/efi"
 cmdline     = "root=LABEL=root ro quiet"
 entry_token = "abcd1234"
 timeout     = 8
+logo_text   = false
 extra       = 2
 
 [initrd]
@@ -22,6 +23,7 @@ template  = ["dracut", "--kver", "{kver}", "--kmoddir", "{modules_dir}", "{outpu
     assert_eq!(cfg.cmdline.as_deref(), Some("root=LABEL=root ro quiet"));
     assert_eq!(cfg.entry_token.as_deref(), Some("abcd1234"));
     assert_eq!(cfg.timeout, 8);
+    assert!(!cfg.logo_text);
     assert_eq!(cfg.extra, 2);
     assert_eq!(cfg.initrd.tier, InitrdTier::Host);
     assert_eq!(cfg.initrd.template.first().map(String::as_str), Some("dracut"));
@@ -35,6 +37,7 @@ fn empty_config_is_all_defaults() {
     assert_eq!(cfg.entry_token, None);
     assert_eq!(cfg.cmdline, None);
     assert_eq!(cfg.timeout, 5);
+    assert!(cfg.logo_text, "logo-text is on unless a config says otherwise");
     assert_eq!(cfg.extra, 3);
     assert_eq!(cfg.initrd.tier, InitrdTier::None);
     assert!(cfg.initrd.template.is_empty());
@@ -82,6 +85,8 @@ fn unknown_keys_and_sections_are_rejected() {
 fn malformed_lines_and_values_are_rejected() {
     assert!(Config::parse("boot_root /boot").is_err(), "missing =");
     assert!(Config::parse("timeout = five").is_err(), "non-integer");
+    assert!(Config::parse("logo_text = yes").is_err(), "not a boolean");
+    assert!(Config::parse("logo_text = \"true\"").is_err(), "quoted boolean");
     assert!(Config::parse("boot_root = /boot").is_err(), "unquoted string");
     assert!(Config::parse("[initrd]\ntier = \"fancy\"").is_err(), "bad tier");
     assert!(Config::parse("[initrd]\ntemplate = \"notarray\"").is_err(), "template not array");
@@ -100,6 +105,7 @@ boot_root   = "/boot"
 cmdline     = "root=LABEL=root ro"   # optional; else /etc/kernel/cmdline
 entry_token = "abcd..."              # optional; else /etc/machine-id
 timeout     = 5
+logo_text   = true                   # loader.conf logo-text yes|no
 extra       = 3
 tries       = 3                      # boot-counting attempts; 0 disables
 
@@ -111,6 +117,7 @@ template = ["dracut", "--sysroot", "{sysroot}", "--kver", "{kver}", "--kmoddir",
     assert_eq!(cfg.cmdline.as_deref(), Some("root=LABEL=root ro"));
     assert_eq!(cfg.entry_token.as_deref(), Some("abcd..."));
     assert_eq!(cfg.tries, 3);
+    assert!(cfg.logo_text);
     assert_eq!(cfg.initrd.tier, InitrdTier::Host);
     assert_eq!(cfg.initrd.template.len(), 8);
 }

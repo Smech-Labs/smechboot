@@ -76,7 +76,7 @@ fn every_setting_the_parser_accepts_is_documented() {
     let page = man("boot-manager.toml.5");
     // Keys and tiers from config::Config::parse. Adding one there without a
     // paragraph here trips this.
-    for key in ["boot_root", "entry_token", "cmdline", "timeout", "extra", "tier", "template"] {
+    for key in ["boot_root", "entry_token", "cmdline", "timeout", "logo_text", "extra", "tier", "template"] {
         assert!(defines(&page, &format!("`{key}`")), "boot-manager.toml(5) does not document {key:?}");
     }
     for tier in ["none", "host", "thin"] {
