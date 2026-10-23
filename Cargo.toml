@@ -7,7 +7,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 authors = ["Auke Kok <sofar@foo-projects.org>"]
 rust-version = "1.85"
-version = "0.0.17"
+version = "0.0.18"
 
 [profile.release]
 # Reproducibility and size: no debug paths baked in, one codegen unit.
