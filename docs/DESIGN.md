@@ -201,6 +201,14 @@ only diverge if `release` stops being derived from the version, and then the
 menu would show one order while the reap followed another; see the kernel
 package contract, section 3.
 
+The entry `title` is what the menu, and a loader that draws the booting
+entry's name on screen, shows: `<name> <kver>`. The name is the target's
+os-release `VERSION_CODENAME`, first letter raised ("Bookworm 6.18.2-stable"),
+read from `<root>/usr/lib/os-release` beside the kernels directory, so an
+offline pass reads the image's file and never the build host's. Without the
+field the name is the kernel type, as before. The title takes no part in
+ordering.
+
 Two writers share that one variable: the user's `d` at the menu, and
 boot-manager's own seed. The value alone cannot say which wrote it, so the
 manager records the kver it last seeded, on durable state at
