@@ -74,15 +74,16 @@ is joined with single spaces\. No default\.
 \f[B]\f[CB]timeout\f[B] \f[BI]integer\f[B]\f[R]
 Menu timeout in seconds, written to \f[I]<boot_root>/loader/loader\.conf\f[R]\.
 Only the \f[I]default\f[R], \f[I]timeout\f[R] and \f[I]logo\-text\f[R] lines of that file belong
-to \f[CR]boot\-manager\f[R]\. Any other line an administrator adds is kept\. Default:
-\f[CR]5\f[R]\.
+to \f[CR]boot\-manager\f[R]\. Any other line an administrator adds is kept\. \f[CR]0\f[R]
+hides the menu\. Default: \f[CR]5\f[R]\.
 .TP
 \f[B]\f[CB]logo_text\f[B] \f[BI]boolean\f[B]\f[R]
 Written to \f[I]loader\.conf\f[R] as \f[I]logo\-text yes\f[R] or \f[I]logo\-text no\f[R]\. With the
 menu hidden (\f[CR]timeout = 0\f[R]), systemd\-boot then draws the title of the
 entry it's about to boot under the firmware logo and waits a moment for
 Esc\. Without it a hidden menu waits about 100 ms, too short for anyone to
-open it\. It does nothing while the menu is shown\. Default: \f[CR]true\f[R]\.
+open it\. It does nothing while the menu is shown\. Default: \f[CR]true\f[R]\. See
+"How do I hide or show the boot menu?" below\.
 .TP
 \f[B]\f[CB]extra\f[B] \f[BI]integer\f[B]\f[R]
 How many \f[I]additional\f[R] previously booted kernels to keep per kernel type,
@@ -199,6 +200,49 @@ today is every loader except systemd\-boot\. Success markers don't depend on
 it either way\. They're written to \f[I]<state>/booted/\f[R] by
 \f[I]boot\-manager\-report\-booted\.service\f[R], which pulls in \f[I]boot\-complete\.target\f[R]
 on its own where no loader has\.
+
+.SS "How do I hide or show the boot menu?"
+.PP
+To hide it, set \f[CR]timeout = 0\f[R] and leave \f[CR]logo_text\f[R] at its default\. Then run
+\f[CR]boot\-manager update\f[R], or wait for the next kernel update, which runs it
+for you\. From then on systemd\-boot doesn't show the menu\. It puts
+"Booting <title>\.\.\." and "Press Esc to open the boot loader menu" under
+the firmware logo, waits two seconds, and boots\. Esc in those two seconds
+opens the menu\. On a machine with no screen, only a serial console, nothing
+is drawn but the wait is the same\. Esc may not get through a serial line on
+its own, so press Space there instead\.
+.PP
+To show it again, set \f[CR]timeout\f[R] to the number of seconds you want, \f[CR]5\f[R] for
+example, and run \f[CR]boot\-manager update\f[R]\. That's all\. \f[I]logo\-text\f[R] does nothing
+while the menu is shown, so there's no need to turn it off\. Some installs,
+such as a desktop install, ship with \f[CR]timeout = 0\f[R] already\. Showing the menu
+there is the same edit\.
+.PP
+To see the menu on the next boot only, without changing anything:
+.RS
+.PP
+.nf
+systemctl reboot \-\-boot\-loader\-menu=30
+.fi
+.RE
+.PP
+Things that get in the way:
+.RS
+.IP \(bu 4
+\f[CR]bootctl set\-timeout\f[R] stores a timeout in an EFI variable, and that
+overrides \f[I]loader\.conf\f[R]\. \f[CR]boot\-manager\f[R] doesn't touch it\. If your setting
+seems to be ignored, \f[CR]bootctl set\-timeout ""\f[R] removes the variable\.
+.IP \(bu 4
+\f[I]logo\-text\f[R] needs a systemd\-boot that knows it\. One that doesn't ignores
+the line, and with \f[CR]timeout = 0\f[R] it waits only about 100 ms, too short to
+open the menu\. \f[CR]bootctl update\f[R] won't replace a loader with one of the
+same version, so if \f[I]$BOOT\f[R] has an older build than \f[I]/usr\f[R],
+\f[CR]bootctl install\f[R] copies it over\.
+.IP \(bu 4
+\f[CR]logo_text = false\f[R] with \f[CR]timeout = 0\f[R] gives you that same 100 ms wait on
+purpose\. Only use it if you never need the menu, or have another way in,
+like the \f[CR]systemctl\f[R] command above\.
+.RE
 
 .SH "COMPOSE\-TIME USE"
 .PP
