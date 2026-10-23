@@ -13,6 +13,7 @@ fn esp(current: Option<String>) -> SystemdBootEsp<MemoryEntryDefault> {
         cmdline: String::new(),
         timeout: 0,
         tries: 3,
+        name: None,
     };
     SystemdBootEsp::new(cfg, MemoryEntryDefault { current, oneshot: None })
 }

@@ -39,7 +39,7 @@ pub use kernel::{Kernel, KernelType};
 pub use manager::{Manager, UpdateReport};
 pub use store::{KernelArtifacts, KernelCache, KernelSource};
 pub use systemd_boot::{
-    EfiVarEntryDefault, EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp,
+    EfiVarEntryDefault, EntryDefault, MemoryEntryDefault, release_name, SystemdBootConfig, SystemdBootEsp,
 };
 pub use usr_source::UsrKernelSource;
 pub use var_cache::{

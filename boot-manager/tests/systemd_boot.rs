@@ -14,7 +14,7 @@ use boot_manager::kernel::Kernel;
 use boot_manager::policy::RetentionConfig;
 use boot_manager::store::{KernelArtifacts, KernelCache, KernelSource};
 use boot_manager::systemd_boot::{
-    EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp,
+    release_name, EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp,
 };
 use boot_manager::{Error, Manager};
 
@@ -33,6 +33,7 @@ fn cfg(boot: &Path) -> SystemdBootConfig {
         cmdline: "root=LABEL=root ro".to_string(),
         timeout: 5,
         tries: 0,
+        name: None,
     }
 }
 
@@ -655,6 +656,33 @@ fn a_multi_line_cmdline_becomes_one_options_line() {
     let body = fs::read_to_string(boot.path().join("loader/entries/abcd-6.18.2-stable.conf")).unwrap();
     assert!(body.ends_with("options    quiet root=UUID=abcd rw\n"), "{body}");
     assert_eq!(body.lines().count(), 6, "{body}");
+}
+
+/// The title names the release when os-release has one, the kernel type
+/// otherwise.
+#[test]
+fn the_title_names_the_release() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let config = SystemdBootConfig { name: Some("Bookworm".to_string()), ..cfg(boot.path()) };
+
+    let mut esp = SystemdBootEsp::new(config, MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, None).unwrap();
+
+    let body = fs::read_to_string(boot.path().join("loader/entries/abcd-6.18.2-stable.conf")).unwrap();
+    assert!(body.starts_with("title      Bookworm 6.18.2-stable\n"), "{body}");
+    assert!(body.contains("sort-key   stable\n"), "{body}");
+}
+
+#[test]
+fn release_name_reads_version_codename() {
+    assert_eq!(release_name("NAME=x\nVERSION_CODENAME=bookworm\n").as_deref(), Some("Bookworm"));
+    assert_eq!(release_name("VERSION_CODENAME=\"bookworm\"\n").as_deref(), Some("Bookworm"));
+    assert_eq!(release_name("NAME=x\n"), None);
+    assert_eq!(release_name("VERSION_CODENAME=\n"), None);
+    assert_eq!(release_name("VERSION_CODENAME=a b\n"), None);
 }
 
 /// An administrator's loader.conf lines are theirs: only `default` and

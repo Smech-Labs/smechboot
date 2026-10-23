@@ -87,6 +87,26 @@ pub struct SystemdBootConfig {
     /// counting -- the right setting for a loader that does not implement it,
     /// which today is every loader except systemd-boot.
     pub tries: u32,
+    /// What the entry title calls the system, ahead of the kver; see
+    /// [`release_name`]. `None` falls back to the kernel type.
+    pub name: Option<String>,
+}
+
+/// The release name for entry titles: os-release `VERSION_CODENAME`, which the
+/// spec keeps lower-case, with its first letter raised for display
+/// ("bookworm" -> "Bookworm"). `None` when the field is absent or empty.
+pub fn release_name(os_release: &str) -> Option<String> {
+    let value = os_release
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("VERSION_CODENAME="))?
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'');
+    let mut chars = value.chars();
+    let first = chars.next()?;
+    if !value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+        return None;
+    }
+    Some(first.to_ascii_uppercase().to_string() + chars.as_str())
 }
 
 pub struct SystemdBootEsp<D: EntryDefault> {
@@ -192,8 +212,9 @@ impl<D: EntryDefault> SystemdBootEsp<D> {
         };
         // `sort-key` groups by type; systemd-boot orders same-key entries by the
         // `version` field, newest first -- so menu order is policy-controlled.
+        let name = self.cfg.name.as_deref().unwrap_or(&kernel.ktype);
         format!(
-            "title      {ktype} {kver}\n\
+            "title      {name} {kver}\n\
              version    {kver}\n\
              sort-key   {ktype}\n\
              machine-id {token}\n\

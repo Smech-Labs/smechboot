@@ -27,7 +27,7 @@ use boot_manager::manager::list_or_none;
 use boot_manager::{
     mount_running_modules, CommandGenerator, EfiVarEntryDefault,
     HostInitrd, InitrdBackend, Manager, Microcode, MounterBackend, NoInitrd, RetentionConfig, SystemMounter,
-    SystemdBootConfig, SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
+    release_name, SystemdBootConfig, SystemdBootEsp, UpdateReport, UsrKernelSource, VarKernelCache, MODULES_ROOT,
     VERSION,
 };
 
@@ -243,7 +243,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     let cache = VarKernelCache::new(state.clone(), mounter);
     // EfiVarEntryDefault is constructed but never reached offline: the manager
     // only touches the saved default when a running kernel is known.
-    let esp = systemd_boot_esp(&cfg, entry_token, cmdline);
+    let esp = systemd_boot_esp(&cfg, entry_token, cmdline, &usr);
     let initrd = build_initrd(&cfg, &state, sysroot.as_deref(), offline)?;
     let journal = VarJournal::new(state.clone());
     // No running kernel at build time -- ensure the keep-set, never reap.
@@ -313,10 +313,19 @@ fn live_entry_token(cfg: &Config) -> Result<String, String> {
         .ok_or_else(|| "no entry_token in config and /etc/machine-id is missing or empty".to_string())
 }
 
+/// The entry-title name from the target's os-release. `usr` is the kernels
+/// directory, `<root>/usr/lib/kernels`, so its parent holds `os-release` -- the
+/// image's offline, the running system's live, and never the build host's.
+fn target_release_name(usr: &str) -> Option<String> {
+    let path = Path::new(usr).parent()?.join("os-release");
+    release_name(&std::fs::read_to_string(path).ok()?)
+}
+
 fn systemd_boot_esp(
     cfg: &Config,
     entry_token: String,
     cmdline: String,
+    usr: &str,
 ) -> SystemdBootEsp<EfiVarEntryDefault> {
     SystemdBootEsp::new(
         SystemdBootConfig {
@@ -325,6 +334,7 @@ fn systemd_boot_esp(
             cmdline,
             timeout: cfg.timeout,
             tries: cfg.tries,
+            name: target_release_name(usr),
         },
         EfiVarEntryDefault::default(),
     )
@@ -429,7 +439,7 @@ fn run_report_booted(args: &[String]) -> Result<String, String> {
     let settled = (|| {
         let cfg = load_config("report-booted", config.as_deref())?;
         // No entry is written here, so the cmdline is never read.
-        let esp = systemd_boot_esp(&cfg, live_entry_token(&cfg)?, String::new());
+        let esp = systemd_boot_esp(&cfg, live_entry_token(&cfg)?, String::new(), &usr);
         let mut mgr = Manager::new(
             UsrKernelSource::new(&usr),
             VarKernelCache::new(state.clone(), MounterBackend::live(cfg.initrd.tier)),
