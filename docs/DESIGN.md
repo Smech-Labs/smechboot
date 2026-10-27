@@ -190,14 +190,14 @@ default. boot-manager owns the `default`, `timeout` and `logo-text` lines of
 `loader.conf`; every other line (`editor no`, `console-mode`, ...) is the
 administrator's and is carried over untouched when it rewrites the file.
 
-`logo-text yes` is written by default. With the menu hidden (`timeout 0`) it has
+`timeout 0` and `logo-text yes` are written by default. With the menu hidden it has
 the loader draw the booting entry's title under the firmware logo and wait long
 enough for a person to press Esc; without it a hidden menu waits only the 100 ms
 firmware input needs, which no one can hit. It has no effect while the menu is
 shown, so it is safe at any timeout, and a loader that does not know the key
 ignores it with a warning. Owning the line, rather than leaving it to the
-administrator, is what lets an image choose `timeout 0` from
-`/etc/boot-manager.toml` alone.
+administrator, is what makes a hidden menu a safe default: every install boots
+straight to the firmware logo with no config, and Esc still opens the menu.
 
 Menu order comes from two fields, not one. The entry's `sort-key` is the kernel
 *type*, which groups the flavors and is what keeps them out of the filename

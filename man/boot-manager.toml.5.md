@@ -75,7 +75,7 @@ a setting.
 :   Menu timeout in seconds, written to *\<boot_root\>/loader/loader.conf*.
     Only the *default*, *timeout* and *logo-text* lines of that file belong
     to `boot-manager`. Any other line an administrator adds is kept. `0`
-    hides the menu. Default: `5`.
+    hides the menu. Default: `0`.
 
 `logo_text` *boolean*
 :   Written to *loader.conf* as *logo-text yes* or *logo-text no*. With the
@@ -198,20 +198,19 @@ on its own where no loader has.
 
 ## How do I hide or show the boot menu?
 
-To hide it, set `timeout = 0` and leave `logo_text` at its default. Then run
-`boot-manager update`, or wait for the next kernel update, which runs it
-for you. From then on systemd-boot doesn't show the menu. It puts
+It's hidden by default: `timeout = 0` with `logo_text` on. systemd-boot
+doesn't show the menu. It puts
 "Booting \<title\>..." and "Press Esc to open the boot loader menu" under
 the firmware logo, waits two seconds, and boots. Esc in those two seconds
 opens the menu. On a machine with no screen, only a serial console, nothing
 is drawn but the wait is the same. Esc may not get through a serial line on
 its own, so press Space there instead.
 
-To show it again, set `timeout` to the number of seconds you want, `5` for
-example, and run `boot-manager update`. That's all. *logo-text* does nothing
-while the menu is shown, so there's no need to turn it off. Some installs,
-such as a desktop install, ship with `timeout = 0` already. Showing the menu
-there is the same edit.
+To show it, set `timeout` to the number of seconds you want, `5` for
+example, and run `boot-manager update`, or wait for the next kernel update,
+which runs it for you. That's all. *logo-text* does nothing while the menu is
+shown, so there's no need to turn it off. To hide it again, remove the
+`timeout` line or set it back to `0`.
 
 To see the menu on the next boot only, without changing anything:
 

@@ -14,7 +14,7 @@
 //! boot_root   = "/boot"
 //! cmdline     = "root=LABEL=root ro"   # optional; else /etc/kernel/cmdline
 //! entry_token = "abcd..."              # optional; else /etc/machine-id
-//! timeout     = 5
+//! timeout     = 0                      # 0 hides the menu; the default
 //! logo_text   = true                   # loader.conf logo-text yes|no
 //! extra       = 3
 //! tries       = 3                      # boot-counting attempts; 0 disables
@@ -100,7 +100,7 @@ impl Default for Config {
             boot_root: PathBuf::from("/boot"),
             entry_token: None,
             cmdline: None,
-            timeout: 5,
+            timeout: 0,
             logo_text: true,
             extra: 3,
             tries: 3,
