@@ -267,7 +267,9 @@ A symlink to that kernel's module tree, handed to the initrd generator as
 \f[CR]{modules_dir}\f[R]\.
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/initrds/<kver>/\f[B]\f[R]
-Host\-generated initrds, keyed by a hash of their inputs\.
+Host\-generated initrds and early microcode images, keyed by a hash of
+their inputs\. A pass that reaps removes every kver's directory here that
+isn't kept\.
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/booted/<kver>\f[B]\f[R]
 Successful\-boot markers, written by \f[CR]boot\-manager report\-booted\f[R]\.

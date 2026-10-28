@@ -134,6 +134,10 @@ where
             self.cache.evict(&k.kver)?;
             report.reaped.push(k.kver.clone());
         }
+        // After the reap, so a failed eviction above keeps its initrds too.
+        let keep: std::collections::BTreeSet<String> =
+            decision.keep.iter().map(|k| k.kernel.kver.clone()).collect();
+        self.initrd.retain(&keep)?;
 
         Ok(report)
     }

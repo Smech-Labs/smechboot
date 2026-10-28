@@ -54,6 +54,32 @@ pub trait InitrdProvider {
         kernel: &Kernel,
         modules_dir: &Path,
     ) -> Result<Option<InitrdArtifact>, Error>;
+
+    /// Drop what this provider cached for every kernel version not in `keep`:
+    /// the ones a pass reaped, and any a pass before this method existed left
+    /// behind. Tier *none* caches nothing.
+    fn retain(&mut self, _keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// Remove every `<dir>/<kver>` directory whose kver is not in `keep`. An entry
+/// that is not a directory, or not named like a kernel version, is not ours
+/// and is left alone; one that cannot be removed is warned about and skipped,
+/// so a stuck entry never fails the pass that reaped its kernel.
+pub fn retain_kvers(dir: &Path, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+    for entry in crate::fsops::read_dir_or_empty(dir).map_err(Error::Initrd)? {
+        let Ok(kver) = entry.file_name().into_string() else { continue };
+        let is_dir = std::fs::symlink_metadata(entry.path()).is_ok_and(|m| m.is_dir());
+        if keep.contains(&kver) || !is_dir || crate::kernel::valid_kver(&kver).is_err() {
+            continue;
+        }
+        match crate::fsops::remove_dir_idem(&entry.path()) {
+            Ok(()) => crate::vlog!("{kver}: removed its cached initrds"),
+            Err(e) => eprintln!("warning: cannot remove the cached initrds of {kver}: {e}"),
+        }
+    }
+    Ok(())
 }
 
 /// Tier *none*: this deployment boots with no initrd (built-in drivers reach
@@ -91,6 +117,13 @@ impl<G: Generator> InitrdProvider for InitrdBackend<G> {
         match self {
             InitrdBackend::None(p) => p.resolve(kernel, modules_dir),
             InitrdBackend::Host(p) => p.resolve(kernel, modules_dir),
+        }
+    }
+
+    fn retain(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+        match self {
+            InitrdBackend::None(p) => p.retain(keep),
+            InitrdBackend::Host(p) => p.retain(keep),
         }
     }
 }

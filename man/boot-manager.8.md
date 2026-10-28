@@ -267,7 +267,9 @@ it writes the marker and leaves the default alone.
     `{modules_dir}`.
 
 */var/lib/boot-manager/initrds/\<kver\>/*
-:   Host-generated initrds, keyed by a hash of their inputs.
+:   Host-generated initrds and early microcode images, keyed by a hash of
+    their inputs. A pass that reaps removes every kver's directory here that
+    isn't kept.
 
 */var/lib/boot-manager/booted/\<kver\>*
 :   Successful-boot markers, written by `boot-manager report-booted`.

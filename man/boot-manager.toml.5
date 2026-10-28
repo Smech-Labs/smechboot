@@ -160,7 +160,8 @@ runs the pass\.
 .PP
 Generated initrds are cached under \f[I]/var/lib/boot\-manager/initrds/<kver>/\f[R],
 keyed by (\f[I]kver\f[R], \f[I]template\f[R])\. Change the template, and the next pass
-regenerates and reaps what it superseded\. The key is taken before
+regenerates and reaps what it superseded\. A kernel's directory goes when the
+kernel is reaped, and so does any left by a kernel that's no longer kept\. The key is taken before
 substitution, so a compose\-time pass and the composed system's own passes
 share it\.
 

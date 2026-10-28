@@ -125,6 +125,31 @@ fn the_microcode_goes_in_front_of_a_generated_initrd() {
     assert_eq!(kdir.read_dir().unwrap().count(), 2, "the tier's own image and ucode/ both survive");
 }
 
+/// F1 of the 2026-10-27 boot-manager review: `<state>/initrds/<kver>` was
+/// never removed, so every kernel ever installed left its images behind.
+#[test]
+fn retain_drops_every_kernel_not_kept_and_nothing_else() {
+    let root = sysroot_with(&[("06-8e-0a", b"A")], &[]);
+    let state = TempDir::new().unwrap();
+    let template = ["mk", "{kver}", "{output}"].iter().map(|s| s.to_string()).collect();
+    let host = HostInitrd::new(state.path(), template, MemoryGenerator::default());
+    let mut p = Microcode::new(host, state.path(), root.path());
+    let kept = Kernel::new("7.1.4-stable", "stable", 2);
+    p.resolve(&kernel(), Path::new("/x/modules")).unwrap().unwrap();
+    p.resolve(&kept, Path::new("/x/modules")).unwrap().unwrap();
+    let initrds = state.path().join("initrds");
+    fs::create_dir_all(initrds.join("7.0.9-stable/ucode")).unwrap();
+    fs::write(initrds.join("README"), b"not a kernel").unwrap();
+    std::os::unix::fs::symlink(state.path(), initrds.join("7.0.8-stable")).unwrap();
+
+    p.retain(&["7.1.4-stable".to_string()].into()).unwrap();
+    let mut left: Vec<String> =
+        fs::read_dir(&initrds).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, ["7.0.8-stable", "7.1.4-stable", "README"], "reaped and orphan gone, the rest untouched");
+    assert!(state.path().join("initrds").is_dir(), "the symlink was not followed");
+}
+
 #[test]
 fn a_microcode_update_changes_the_key_and_reaps_the_old_image() {
     let root = sysroot_with(&[("06-8e-0a", b"A")], &[]);

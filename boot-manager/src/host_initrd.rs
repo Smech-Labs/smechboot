@@ -82,6 +82,10 @@ impl<G: Generator> HostInitrd<G> {
 }
 
 impl<G: Generator> InitrdProvider for HostInitrd<G> {
+    fn retain(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+        crate::initrd::retain_kvers(&self.dir, keep)
+    }
+
     fn resolve(
         &mut self,
         kernel: &Kernel,

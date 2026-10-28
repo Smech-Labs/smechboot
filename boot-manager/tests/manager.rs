@@ -143,8 +143,12 @@ impl EspWriter for FakeEsp {
     }
 }
 
-#[derive(Default)]
-struct FakeInitrd;
+/// Shared with the test so it can read back the keep-set it was asked to
+/// retain, if it was asked.
+#[derive(Default, Clone)]
+struct FakeInitrd {
+    retained: Rc<RefCell<Option<BTreeSet<String>>>>,
+}
 
 impl InitrdProvider for FakeInitrd {
     fn resolve(&mut self, kernel: &Kernel, _modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
@@ -152,6 +156,11 @@ impl InitrdProvider for FakeInitrd {
             path: PathBuf::from(format!("/var/cache/boot-manager/{}.img", kernel.kver)),
             key: format!("hash-{}", kernel.kver),
         }))
+    }
+
+    fn retain(&mut self, keep: &BTreeSet<String>) -> Result<(), Error> {
+        *self.retained.borrow_mut() = Some(keep.clone());
+        Ok(())
     }
 }
 
@@ -201,11 +210,12 @@ fn keeps_tip_plus_extra_and_reaps_the_rest() {
         good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
         ..FakeJournal::default()
     };
+    let initrd = FakeInitrd::default();
     let mut mgr = Manager::new(
         source(),
         FakeCache::default(),
         FakeEsp::default(),
-        FakeInitrd,
+        initrd.clone(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -215,6 +225,12 @@ fn keeps_tip_plus_extra_and_reaps_the_rest() {
     assert!(!report.gc_skipped);
     assert_eq!(report.reaped, vec!["6.18.0-stable".to_string()]);
     assert_eq!(report.default.as_deref(), Some("6.18.2-stable"));
+    // F1 of the 2026-10-27 boot-manager review: the initrd cache is told
+    // what is kept, so the reaped kernel's initrds go too.
+    assert_eq!(
+        *initrd.retained.borrow(),
+        Some(BTreeSet::from(["6.18.1-stable".to_string(), "6.18.2-stable".to_string()]))
+    );
 }
 
 #[test]
@@ -229,7 +245,7 @@ fn copies_kept_out_to_cache_and_reaps_only_the_cache() {
         source(),
         cache.clone(),
         FakeEsp::default(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -272,7 +288,7 @@ fn already_cached_kernel_is_not_reimported() {
         source(),
         cache.clone(),
         FakeEsp::default(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -301,7 +317,7 @@ fn kept_kernel_survives_usr_being_reaped() {
         empty_source,
         cache.clone(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -326,7 +342,7 @@ fn esp_is_placed_with_the_resolved_artifact_key() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -357,7 +373,7 @@ fn saved_user_pick_is_preserved_when_still_kept() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -387,7 +403,7 @@ fn our_own_saved_default_advances_to_the_new_tip_and_is_recorded() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -414,7 +430,7 @@ fn an_unrecorded_saved_default_is_adopted_and_advances() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -439,7 +455,7 @@ fn a_seed_that_could_not_be_saved_is_not_recorded() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -463,7 +479,7 @@ fn dangling_saved_default_is_repaired_to_tip() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -477,11 +493,12 @@ fn dangling_saved_default_is_repaired_to_tip() {
 fn unknown_running_kernel_skips_reaping_but_still_ensures_keepset() {
     let journal = FakeJournal { running: None, ..FakeJournal::default() };
     let esp = FakeEsp::default();
+    let initrd = FakeInitrd::default();
     let mut mgr = Manager::new(
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        initrd.clone(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -489,6 +506,7 @@ fn unknown_running_kernel_skips_reaping_but_still_ensures_keepset() {
 
     assert!(report.gc_skipped);
     assert!(report.reaped.is_empty());
+    assert!(initrd.retained.borrow().is_none(), "no reap, so no initrd is dropped either");
     // Tip is still ensured even though GC was refused.
     assert!(esp.placed.borrow().contains_key("6.18.2-stable"));
 }
@@ -508,7 +526,7 @@ fn unreachable_efi_variables_leave_the_default_unsaved_but_finish_the_pass() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -534,7 +552,7 @@ fn any_other_failure_to_save_the_default_still_fails_the_pass() {
         source(),
         FakeCache::default(),
         esp,
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -560,7 +578,7 @@ fn an_unbooted_tip_is_tried_once_and_the_default_stays_on_the_last_good() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -587,7 +605,7 @@ fn an_unset_default_seeds_the_last_good_and_tries_the_tip() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -611,7 +629,7 @@ fn a_tip_with_no_tries_left_is_not_armed_again() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -636,7 +654,7 @@ fn a_user_pin_suppresses_the_trial() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -661,7 +679,7 @@ fn unreachable_efi_variables_leave_the_trial_unarmed_but_finish_the_pass() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -687,7 +705,7 @@ fn any_other_failure_to_arm_the_trial_fails_the_pass() {
         source(),
         FakeCache::default(),
         esp,
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -714,7 +732,7 @@ fn settle_default_advances_onto_a_tip_that_just_booted() {
         source(),
         cache.clone(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 0 },
     );
@@ -745,7 +763,7 @@ fn settle_default_never_arms_a_trial() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );
@@ -771,7 +789,7 @@ fn a_foreign_default_is_never_overwritten() {
         source(),
         FakeCache::default(),
         esp.clone(),
-        FakeInitrd,
+        FakeInitrd::default(),
         journal,
         RetentionConfig { extra: 1 },
     );

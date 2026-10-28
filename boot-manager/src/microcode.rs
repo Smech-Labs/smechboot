@@ -159,6 +159,16 @@ impl<P: InitrdProvider> Microcode<P> {
 }
 
 impl<P: InitrdProvider> InitrdProvider for Microcode<P> {
+    /// The inner tier's, then the `ucode/` images: the same directory as the
+    /// host tier's, which removing twice leaves the same.
+    fn retain(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+        self.inner.retain(keep)?;
+        if self.firmware.is_some() {
+            crate::initrd::retain_kvers(&self.dir, keep)?;
+        }
+        Ok(())
+    }
+
     fn resolve(&mut self, kernel: &Kernel, modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
         let inner = self.inner.resolve(kernel, modules_dir)?;
         let udir = self.dir.join(&kernel.kver).join("ucode");
