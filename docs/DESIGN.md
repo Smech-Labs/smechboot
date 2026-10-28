@@ -341,6 +341,12 @@ same-filesystem XFS/btrfs the import is a hardlink/reflink, so cache cost is nea
 zero until the source is reaped; on other filesystems (and atomic) it is a single
 streaming copy and N bounds real disk use. Either way the same X cap applies.
 
+A kernel whose `devel.erofs` is installed adds that image to its cache entry:
+about 64 MiB for a 7.2 stable kernel, against roughly 80 MiB for the kernel image
+itself. It is cached only where a kernel's dev package is installed, so a
+machine that never builds modules pays nothing, and one that does pays it per
+kept kernel, under the same X cap.
+
 ## 9. Open questions
 
 - initrd / root assembly: RESOLVED (2026-07-08). The atomic slice consumer
@@ -370,6 +376,22 @@ streaming copy and N bounds real disk use. Either way the same X cap applies.
   the cache and binds the merged tree onto `/lib/modules/<kver>`, once per
   boot, after the mount carrying the state directory and before udev coldplug
   and modules-load. The rest of the keep-set stays `update`'s business.
+
+  **Amended 2026-10-28: out-of-tree builds for the rest of the keep-set.** A
+  module builder needs `/lib/modules/<kver>` -- and its `build/` tree -- for
+  every kept kernel, not only the running one: the kernel just installed is the
+  one a rebuild matters for. That is still not boot-manager's to serve. Binding
+  every kept kernel host-wide would put mounts nobody asked for under udev and
+  modprobe on every boot, and the build tree (`devel.erofs`, contract 4.3) is
+  needed only while something compiles. So the consumer assembles its own view:
+  the distribution's dkms re-runs itself in a private mount namespace, binds
+  each materialized kernel's `<kver>/modules` overlay at `/lib/modules/<kver>`
+  and loop-mounts its cached `devel.erofs` at `build/`, and everything goes when
+  it exits. Modules it installs land in the same overlay upper a host-wide
+  bind would show, so they load once that kernel boots. boot-manager's part is
+  only to cache `devel.erofs` with its kernel -- on first import, or on a later
+  `update` if the image arrives after its kernel -- and to reap it with that
+  kernel.
 - ~~Compose-time materialization~~ **settled 2026-08-03.** At a build-time
   `update` (running kernel absent) loop-mounting is unavailable -- an image
   builder composes unprivileged, and neither loop devices nor erofs are mountable
