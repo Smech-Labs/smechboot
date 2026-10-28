@@ -101,6 +101,12 @@ where
                 })?;
                 vlog!("{kver}: import from {}", arts.image.display());
                 self.cache.import(keep.kernel, &arts)?;
+            } else if let Some(arts) = self.source.artifacts(kver)?.filter(|a| a.devel.is_some()) {
+                // A devel image can arrive after its kernel was first imported
+                // (a dev package installed later); import copies only what the
+                // cache still lacks.
+                vlog!("{kver}: already in the cache, import devel from /usr");
+                self.cache.import(keep.kernel, &arts)?;
             } else {
                 vlog!("{kver}: already in the cache");
             }

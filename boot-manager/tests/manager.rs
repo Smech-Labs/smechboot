@@ -21,6 +21,8 @@ use boot_manager::{Error, Manager};
 struct FakeSource {
     kernels: Vec<Kernel>,
     tips: BTreeMap<String, String>,
+    /// kvers whose `<kver>.devel.erofs` sits in `/usr` too.
+    devel: BTreeSet<String>,
 }
 
 impl KernelSource for FakeSource {
@@ -35,7 +37,7 @@ impl KernelSource for FakeSource {
             Ok(Some(KernelArtifacts {
                 image: PathBuf::from(format!("/usr/lib/kernels/{kver}.erofs")),
                 signature: None,
-                devel: None,
+                devel: self.devel.contains(kver).then(|| PathBuf::from(format!("/usr/lib/kernels/{kver}.devel.erofs"))),
             }))
         } else {
             Ok(None)
@@ -200,6 +202,7 @@ fn source() -> FakeSource {
             Kernel::new("6.18.0-stable", "stable", 0),
         ],
         tips: [("stable".to_string(), "6.18.2-stable".to_string())].into(),
+        devel: BTreeSet::new(),
     }
 }
 
@@ -298,10 +301,39 @@ fn already_cached_kernel_is_not_reimported() {
 }
 
 #[test]
+fn a_devel_image_arriving_later_joins_the_cached_kernel() {
+    // The kernel was imported before its dev package was installed; the next
+    // pass must bring the build tree in too, or dkms loses it once /usr reaps.
+    let cache = FakeCache::default();
+    cache.held.borrow_mut().insert(
+        "6.18.2-stable".to_string(),
+        Kernel::new("6.18.2-stable", "stable", 2),
+    );
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let mut src = source();
+    src.devel.insert("6.18.2-stable".to_string());
+    let mut mgr = Manager::new(
+        src,
+        cache.clone(),
+        FakeEsp::default(),
+        FakeInitrd::default(),
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    mgr.update().unwrap();
+
+    assert_eq!(cache.imported.borrow().as_slice(), ["6.18.2-stable".to_string()]);
+}
+
+#[test]
 fn kept_kernel_survives_usr_being_reaped() {
     // /usr no longer has the kernel (an upgrade reaped it), but the cache does.
     // It must still be kept and placed, proving durability lives in the cache.
-    let empty_source = FakeSource { kernels: vec![], tips: BTreeMap::new() };
+    let empty_source = FakeSource { kernels: vec![], tips: BTreeMap::new(), devel: BTreeSet::new() };
     let cache = FakeCache::default();
     cache.held.borrow_mut().insert(
         "6.18.2-stable".to_string(),
