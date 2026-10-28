@@ -116,8 +116,10 @@ boot entry. This is non-negotiable.
 ### 4.3 `<kver>.devel.erofs` (optional)
 
 The kernel build tree, for compiling out-of-tree modules (DKMS, akmods, custom
-drivers). When present, boot-manager mounts it read-only at
-`/lib/modules/<kver>/build`. Its root is the build tree DKMS expects:
+drivers). When present, boot-manager copies it into its cache beside the
+kernel's image -- on first import, or on a later `update` if the image arrived
+after its kernel -- and reaps it with that kernel. Its root is the build tree
+DKMS expects:
 
 ```text
 /                              headers, Makefile, Module.symvers, scripts/, .config, ...
@@ -126,8 +128,14 @@ drivers). When present, boot-manager mounts it read-only at
 It is a separate sibling image, not bundled, because the build tree has a
 different lifecycle from the boot-critical payload: it is needed only on systems
 that build modules against a given kernel, and is often larger than the kernel
-itself. boot-manager materializes it on demand (or per config), independent of
-the boot promise.
+itself. boot-manager does not mount it: it is not part of the boot promise,
+and only the builder knows when it needs it. The consumer mounts it read-only
+at `/lib/modules/<kver>/build` for the duration of a build; the distribution's
+dkms does that in a private mount namespace, preferring the cached copy, and
+also binds each kept kernel's overlay at `/lib/modules/<kver>` there, since
+boot-manager serves only the running kernel's at that path. A kernel image
+should ship `lib/modules/<kver>/build` as an empty directory, so that mount
+point writes nothing to the overlay's upper.
 
 Custom-built modules are fully supported and persistent: boot-manager assembles
 `/lib/modules/<kver>` as an overlay of the read-only signed image (lower) and a
