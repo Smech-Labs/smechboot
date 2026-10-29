@@ -287,7 +287,7 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
             // reads as a stale key and recopies.
             Some(art) => {
                 let placed = fs::read_to_string(&dst_key).ok();
-                if placed.as_deref() == Some(art.key.as_str()) {
+                if placed.as_deref() == Some(art.key.as_str()) && !art.fresh {
                     fsops::copy_if_absent(&art.path, &dst_initrd).map_err(Error::Esp)?;
                 } else {
                     fsops::copy(&art.path, &dst_initrd).map_err(Error::Esp)?;

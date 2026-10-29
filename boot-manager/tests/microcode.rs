@@ -119,7 +119,8 @@ fn the_microcode_goes_in_front_of_a_generated_initrd() {
     assert_eq!(fs::read(&art.path).unwrap(), want);
 
     let again = p.resolve(&kernel(), Path::new("/x/modules")).unwrap().unwrap();
-    assert_eq!(again, art, "a second pass is a cache hit");
+    assert_eq!((&again.path, &again.key), (&art.path, &art.key), "a second pass is a cache hit");
+    assert!(art.fresh && !again.fresh);
     assert_eq!(p.inner().generator().calls.len(), 1, "and does not regenerate");
     let kdir = state.path().join("initrds/7.1.3-stable");
     assert_eq!(kdir.read_dir().unwrap().count(), 2, "the tier's own image and ucode/ both survive");
@@ -178,4 +179,37 @@ fn no_images_pass_the_tier_through() {
 fn disabled_passes_the_tier_through() {
     let mut p = Microcode::disabled(NoInitrd);
     assert!(p.resolve(&kernel(), Path::new("/x")).unwrap().is_none());
+}
+
+/// Regenerating rebuilds the tier's image under its unchanged key, so the
+/// cached combination would still hold the old bytes: it is rebuilt too.
+#[test]
+fn regenerating_the_tier_rebuilds_the_combined_image() {
+    let root = sysroot_with(&[("06-8e-0a", b"A")], &[]);
+    let state = TempDir::new().unwrap();
+    let template = ["mk", "{kver}", "{output}"].iter().map(|s| s.to_string()).collect();
+    let host = HostInitrd::new(state.path(), template, MemoryGenerator::default());
+    let mut p = Microcode::new(host, state.path(), root.path());
+
+    let art = p.resolve(&kernel(), Path::new("/x/modules")).unwrap().unwrap();
+    fs::write(&art.path, b"STALE").unwrap();
+    let rebuilt = p.regenerate(&kernel(), Path::new("/x/modules")).unwrap().unwrap();
+
+    assert_eq!(p.inner().generator().calls.len(), 2);
+    assert_eq!((&rebuilt.path, &rebuilt.key), (&art.path, &art.key));
+    assert!(rebuilt.fresh, "the ESP has to recopy it");
+    let mut want = early_cpio(&firmware(&root)).unwrap().unwrap();
+    want.extend_from_slice(b"INITRD");
+    assert_eq!(fs::read(&rebuilt.path).unwrap(), want);
+}
+
+/// With no tier to rebuild there is nothing new: the cpio is keyed by its
+/// own bytes.
+#[test]
+fn regenerating_the_none_tier_is_a_cache_hit() {
+    let root = sysroot_with(&[("06-8e-0a", b"A")], &[]);
+    let state = TempDir::new().unwrap();
+    let mut p = Microcode::new(NoInitrd, state.path(), root.path());
+    p.resolve(&kernel(), Path::new("/x")).unwrap().unwrap();
+    assert!(!p.regenerate(&kernel(), Path::new("/x")).unwrap().unwrap().fresh);
 }

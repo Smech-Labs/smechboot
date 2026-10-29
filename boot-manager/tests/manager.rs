@@ -150,6 +150,7 @@ impl EspWriter for FakeEsp {
 #[derive(Default, Clone)]
 struct FakeInitrd {
     retained: Rc<RefCell<Option<BTreeSet<String>>>>,
+    regenerated: Rc<RefCell<Vec<String>>>,
 }
 
 impl InitrdProvider for FakeInitrd {
@@ -157,12 +158,19 @@ impl InitrdProvider for FakeInitrd {
         Ok(Some(InitrdArtifact {
             path: PathBuf::from(format!("/var/cache/boot-manager/{}.img", kernel.kver)),
             key: format!("hash-{}", kernel.kver),
+            fresh: false,
         }))
     }
 
     fn retain(&mut self, keep: &BTreeSet<String>) -> Result<(), Error> {
         *self.retained.borrow_mut() = Some(keep.clone());
         Ok(())
+    }
+
+    fn regenerate(&mut self, kernel: &Kernel, modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
+        self.regenerated.borrow_mut().push(kernel.kver.clone());
+        let art = self.resolve(kernel, modules_dir)?;
+        Ok(art.map(|a| InitrdArtifact { fresh: true, ..a }))
     }
 }
 
@@ -831,4 +839,46 @@ fn a_foreign_default_is_never_overwritten() {
     assert_eq!(*esp.default.borrow(), None);
     assert_eq!(*esp.oneshot.borrow(), None);
     assert_eq!(seeded.borrow().as_deref(), Some("6.18.1-stable"));
+}
+
+#[test]
+fn regenerating_rebuilds_every_kept_initrd_and_reports_it() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let initrd = FakeInitrd::default();
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        FakeEsp::default(),
+        initrd.clone(),
+        journal,
+        RetentionConfig { extra: 1 },
+    )
+    .regenerate_initrds(true);
+    let report = mgr.update().unwrap();
+
+    let want = vec!["6.18.1-stable".to_string(), "6.18.2-stable".to_string()];
+    assert_eq!(*initrd.regenerated.borrow(), want, "the reaped 6.18.0 is not rebuilt");
+    assert_eq!(report.regenerated, want);
+}
+
+#[test]
+fn a_plain_update_regenerates_nothing() {
+    let journal = FakeJournal { running: Some("6.18.2-stable".to_string()), ..FakeJournal::default() };
+    let initrd = FakeInitrd::default();
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        FakeEsp::default(),
+        initrd.clone(),
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert!(initrd.regenerated.borrow().is_empty());
+    assert!(report.regenerated.is_empty());
 }

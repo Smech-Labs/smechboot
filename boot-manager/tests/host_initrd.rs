@@ -56,8 +56,48 @@ fn cache_hit_does_not_regenerate() {
     let first = host.resolve(&k, modules).unwrap().unwrap();
     let second = host.resolve(&k, modules).unwrap().unwrap();
 
-    assert_eq!(first, second, "same inputs resolve to the same artifact");
+    assert_eq!((&first.path, &first.key), (&second.path, &second.key), "same inputs, same artifact");
+    assert!(first.fresh && !second.fresh, "only the build is fresh, not the hit");
     assert_eq!(host.generator().calls.len(), 1, "the second resolve is a cache hit");
+}
+
+/// A generator updated in place leaves the key alone, so only an explicit
+/// regenerate rebuilds -- over the same path, flagged fresh for the ESP.
+#[test]
+fn regenerate_rebuilds_a_cached_initrd_in_place() {
+    let state = TempDir::new().unwrap();
+    let modules = Path::new("/x/modules");
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+
+    let cached = host.resolve(&k, modules).unwrap().unwrap();
+    std::fs::write(&cached.path, b"OLD").unwrap();
+    let rebuilt = host.regenerate(&k, modules).unwrap().unwrap();
+
+    assert_eq!(host.generator().calls.len(), 2, "regenerate ignored the cache hit");
+    assert_eq!((&rebuilt.path, &rebuilt.key), (&cached.path, &cached.key));
+    assert!(rebuilt.fresh);
+    assert_eq!(std::fs::read(&rebuilt.path).unwrap(), b"INITRD");
+    let kdir = state.path().join("initrds/7.1.3-stable");
+    assert_eq!(std::fs::read_dir(kdir).unwrap().count(), 1, "no staging file left behind");
+}
+
+/// A regenerate whose generator fails keeps the cached image: the next pass
+/// still has a bootable initrd to place.
+#[test]
+fn a_failed_regenerate_keeps_the_cached_initrd() {
+    let state = TempDir::new().unwrap();
+    let k = Kernel::new("7.1.3-stable", "stable", 4);
+    let cached =
+        HostInitrd::new(state.path(), template(), MemoryGenerator::default()).resolve(&k, Path::new("/x")).unwrap().unwrap();
+
+    let mut failing = HostInitrd::new(state.path(), template(), WritesThenFails::default());
+    assert!(failing.regenerate(&k, Path::new("/x")).is_err());
+
+    assert_eq!(std::fs::read(&cached.path).unwrap(), b"INITRD");
+    let again = failing.resolve(&k, Path::new("/x")).unwrap().unwrap();
+    assert_eq!(again.path, cached.path);
+    assert_eq!(failing.generator().calls, 1, "the resolve after it is a cache hit");
 }
 
 #[test]
@@ -153,7 +193,8 @@ fn the_cache_key_does_not_depend_on_the_sysroot() {
 
     let mut live = HostInitrd::new(state.path(), template, MemoryGenerator::default());
     let reused = live.resolve(&k, Path::new("/m")).unwrap().unwrap();
-    assert_eq!(built, reused);
+    assert_eq!((built.path, built.key), (reused.path, reused.key));
+    assert!(!reused.fresh, "the ESP copy the installer placed stays put");
     assert!(live.generator().calls.is_empty(), "the live pass is a cache hit");
 }
 

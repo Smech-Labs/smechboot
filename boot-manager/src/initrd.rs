@@ -37,6 +37,10 @@ pub struct InitrdArtifact {
     /// names the cache file, so a generating backend detects its own hit by
     /// path; the ESP records it beside its copy and recopies when it changes.
     pub key: String,
+    /// Built by this resolve rather than found in the cache. The key alone
+    /// cannot tell a rebuild under unchanged inputs from the image the ESP
+    /// already holds, so the ESP recopies a fresh artifact regardless.
+    pub fresh: bool,
 }
 
 pub trait InitrdProvider {
@@ -60,6 +64,18 @@ pub trait InitrdProvider {
     /// behind. Tier *none* caches nothing.
     fn retain(&mut self, _keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
         Ok(())
+    }
+
+    /// [`Self::resolve`], but build anew even on a cache hit: the generator's
+    /// own tooling or config changed in a way the key does not see. The cached
+    /// image is replaced only once the new one is built. A backend that
+    /// generates nothing resolves as usual.
+    fn regenerate(
+        &mut self,
+        kernel: &Kernel,
+        modules_dir: &Path,
+    ) -> Result<Option<InitrdArtifact>, Error> {
+        self.resolve(kernel, modules_dir)
     }
 }
 
@@ -117,6 +133,17 @@ impl<G: Generator> InitrdProvider for InitrdBackend<G> {
         match self {
             InitrdBackend::None(p) => p.resolve(kernel, modules_dir),
             InitrdBackend::Host(p) => p.resolve(kernel, modules_dir),
+        }
+    }
+
+    fn regenerate(
+        &mut self,
+        kernel: &Kernel,
+        modules_dir: &Path,
+    ) -> Result<Option<InitrdArtifact>, Error> {
+        match self {
+            InitrdBackend::None(p) => p.regenerate(kernel, modules_dir),
+            InitrdBackend::Host(p) => p.regenerate(kernel, modules_dir),
         }
     }
 

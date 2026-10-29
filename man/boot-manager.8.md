@@ -215,6 +215,14 @@ it writes the marker and leaves the default alone.
     requires `--sysroot` on every tier, unless the configuration sets
     `microcode = "none"`.
 
+`--regenerate-initrd`
+:   Rebuild every kept kernel's initrd instead of reusing the cached one,
+    and copy it to the ESP again. A cached initrd is reused for as long as
+    the kernel version and the initrd *template* are unchanged, so an update
+    to the generator itself, or to its own configuration, only takes effect
+    with this. A cached initrd is replaced only once its rebuild succeeds.
+    With tier `none` there is nothing to rebuild.
+
 ## mount-modules
 
 `--state` *dir*
@@ -268,8 +276,9 @@ it writes the marker and leaves the default alone.
 
 */var/lib/boot-manager/initrds/\<kver\>/*
 :   Host-generated initrds and early microcode images, keyed by a hash of
-    their inputs. A pass that reaps removes every kver's directory here that
-    isn't kept.
+    their inputs: the kernel version and the initrd *template*.
+    `update --regenerate-initrd` rebuilds them in place. A pass that reaps
+    removes every kver's directory here that isn't kept.
 
 */var/lib/boot-manager/booted/\<kver\>*
 :   Successful-boot markers, written by `boot-manager report-booted`.
@@ -318,6 +327,11 @@ Install onto a mounted target whose storage needs an initrd, with a
         --usr     /mnt/usr/lib/kernels \
         --state   /mnt/var/lib/boot-manager \
         --sysroot /mnt
+
+dracut, or its configuration under */etc/dracut.conf.d*, changed, and every
+kept kernel should boot an initrd built with the new one:
+
+    boot-manager update --regenerate-initrd
 
 # SEE ALSO
 

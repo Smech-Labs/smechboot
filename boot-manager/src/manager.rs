@@ -23,6 +23,8 @@ pub struct UpdateReport {
     /// firmware's variables were out of reach. The menu is still complete; the
     /// loader picks by its own ordering.
     pub default_unsaved: Option<(String, String)>,
+    /// Kept kernels whose initrd was rebuilt on request.
+    pub regenerated: Vec<String>,
     /// The unproven tip armed to boot once on the next start.
     pub trial: Option<String>,
     /// The tip that would have been armed, and why the firmware's variables
@@ -47,6 +49,7 @@ pub struct Manager<Src, Cache, E, I, J> {
     initrd: I,
     journal: J,
     cfg: RetentionConfig,
+    regenerate_initrds: bool,
 }
 
 impl<Src, Cache, E, I, J> Manager<Src, Cache, E, I, J>
@@ -58,7 +61,15 @@ where
     J: BootJournal,
 {
     pub fn new(source: Src, cache: Cache, esp: E, initrd: I, journal: J, cfg: RetentionConfig) -> Self {
-        Manager { source, cache, esp, initrd, journal, cfg }
+        Manager { source, cache, esp, initrd, journal, cfg, regenerate_initrds: false }
+    }
+
+    /// Have `update` rebuild every kept kernel's initrd instead of reusing the
+    /// cached one: the cache key covers the kver and the generator template,
+    /// not the generator's own tooling or config.
+    pub fn regenerate_initrds(mut self, yes: bool) -> Self {
+        self.regenerate_initrds = yes;
+        self
     }
 
     /// The cache backend, for the caller to inspect after a pass.
@@ -117,7 +128,15 @@ where
             self.cache.materialize(kver)?;
             let vmlinuz = self.cache.vmlinuz(kver)?;
             let kmoddir = self.cache.kmoddir(kver)?;
-            let initrd = self.initrd.resolve(keep.kernel, &kmoddir)?;
+            let initrd = if self.regenerate_initrds {
+                vlog!("{kver}: regenerating its initrd");
+                self.initrd.regenerate(keep.kernel, &kmoddir)?
+            } else {
+                self.initrd.resolve(keep.kernel, &kmoddir)?
+            };
+            if self.regenerate_initrds && initrd.as_ref().is_some_and(|a| a.fresh) {
+                report.regenerated.push(kver.clone());
+            }
             match &initrd {
                 Some(art) => vlog!("{kver}: initrd {}", art.path.display()),
                 None => vlog!("{kver}: no initrd (tier none)"),

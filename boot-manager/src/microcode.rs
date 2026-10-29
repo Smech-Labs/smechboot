@@ -171,6 +171,19 @@ impl<P: InitrdProvider> InitrdProvider for Microcode<P> {
 
     fn resolve(&mut self, kernel: &Kernel, modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
         let inner = self.inner.resolve(kernel, modules_dir)?;
+        self.prepend(kernel, inner)
+    }
+
+    /// The microcode cpio is keyed by its own bytes, so only the inner tier
+    /// has anything to rebuild.
+    fn regenerate(&mut self, kernel: &Kernel, modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
+        let inner = self.inner.regenerate(kernel, modules_dir)?;
+        self.prepend(kernel, inner)
+    }
+}
+
+impl<P: InitrdProvider> Microcode<P> {
+    fn prepend(&mut self, kernel: &Kernel, inner: Option<InitrdArtifact>) -> Result<Option<InitrdArtifact>, Error> {
         let udir = self.dir.join(&kernel.kver).join("ucode");
         let Some(cpio) = self.cpio()? else {
             return Ok(inner);
@@ -178,9 +191,12 @@ impl<P: InitrdProvider> InitrdProvider for Microcode<P> {
         kernel::valid_kver(&kernel.kver).map_err(Error::Initrd)?;
         let key = combined_key(cpio, inner.as_ref().map(|a| a.key.as_str()));
         let out = udir.join(format!("{key}.img"));
-        if out.exists() {
+        // A rebuilt inner image keeps its key, and so would the combination:
+        // only its freshness says the cached combination holds the old bytes.
+        let inner_fresh = inner.as_ref().is_some_and(|a| a.fresh);
+        if out.exists() && !inner_fresh {
             vlog!("microcode: cache hit {}", out.display());
-            return Ok(Some(InitrdArtifact { path: out, key }));
+            return Ok(Some(InitrdArtifact { path: out, key, fresh: false }));
         }
 
         let mut bytes = cpio.to_vec();
@@ -200,7 +216,7 @@ impl<P: InitrdProvider> InitrdProvider for Microcode<P> {
         crate::atomic::write(&out, &bytes)
             .map_err(|e| Error::Initrd(format!("write {}: {e}", out.display())))?;
         vlog!("microcode: wrote {}", out.display());
-        Ok(Some(InitrdArtifact { path: out, key }))
+        Ok(Some(InitrdArtifact { path: out, key, fresh: true }))
     }
 }
 

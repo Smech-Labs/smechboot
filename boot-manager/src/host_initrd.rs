@@ -91,6 +91,25 @@ impl<G: Generator> InitrdProvider for HostInitrd<G> {
         kernel: &Kernel,
         modules_dir: &Path,
     ) -> Result<Option<InitrdArtifact>, Error> {
+        self.build(kernel, modules_dir, false)
+    }
+
+    fn regenerate(
+        &mut self,
+        kernel: &Kernel,
+        modules_dir: &Path,
+    ) -> Result<Option<InitrdArtifact>, Error> {
+        self.build(kernel, modules_dir, true)
+    }
+}
+
+impl<G: Generator> HostInitrd<G> {
+    fn build(
+        &mut self,
+        kernel: &Kernel,
+        modules_dir: &Path,
+        force: bool,
+    ) -> Result<Option<InitrdArtifact>, Error> {
         let kver = &kernel.kver;
         valid_kver(kver)?;
         let key = inputs_key(kver, &self.template);
@@ -98,9 +117,9 @@ impl<G: Generator> InitrdProvider for HostInitrd<G> {
         let out = kdir.join(format!("{key}.img"));
 
         // Cache hit: an initrd for this exact (kver, template) already exists.
-        if out.exists() {
+        if out.exists() && !force {
             vlog!("initrd: cache hit {}", out.display());
-            return Ok(Some(InitrdArtifact { path: out, key }));
+            return Ok(Some(InitrdArtifact { path: out, key, fresh: false }));
         }
 
         crate::fsops::mkdir_p(&kdir).map_err(Error::Initrd)?;
@@ -138,7 +157,7 @@ impl<G: Generator> InitrdProvider for HostInitrd<G> {
             let _ = fs::remove_file(&tmp);
         }
         generated?;
-        Ok(Some(InitrdArtifact { path: out, key }))
+        Ok(Some(InitrdArtifact { path: out, key, fresh: true }))
     }
 }
 

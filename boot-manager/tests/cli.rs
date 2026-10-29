@@ -294,6 +294,39 @@ fn offline_host_tier_generates_from_the_extracted_module_tree() {
         state.join("initrds").join(KVER).read_dir().unwrap().count() == 1,
         "the initrd stays cached for the first live pass to reuse"
     );
+
+    // The generator is upgraded in place: same path, so the same template and
+    // key. A plain pass keeps the cached initrd; only --regenerate-initrd picks
+    // the new generator up, and carries it onto the ESP.
+    let script = std::fs::read_to_string(&generator).unwrap();
+    std::fs::write(&generator, script.replace("sysroot=%s", "upgraded sysroot=%s")).unwrap();
+    let again = |extra: &[&str]| {
+        let mut args = vec![
+            "update",
+            "--offline",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--state",
+            state.to_str().unwrap(),
+            "--usr",
+            usr.to_str().unwrap(),
+            "--sysroot",
+            root.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let out = run(&args);
+        assert!(out.status.success(), "{}", stderr(&out));
+        out
+    };
+
+    let plain = again(&[]);
+    assert!(!stdout(&plain).contains("regenerated"), "{}", stdout(&plain));
+    assert!(!std::fs::read_to_string(&placed).unwrap().contains("upgraded"));
+
+    let forced = again(&["--regenerate-initrd"]);
+    assert!(stdout(&forced).contains(&format!("initrd:  regenerated {KVER}")), "{}", stdout(&forced));
+    assert!(std::fs::read_to_string(&placed).unwrap().contains("upgraded"));
+    assert_eq!(state.join("initrds").join(KVER).read_dir().unwrap().count(), 1, "replaced, not added");
 }
 
 /// Offline, /etc/machine-id and /etc/kernel/cmdline are the build host's.

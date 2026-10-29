@@ -214,6 +214,14 @@ an initrd for the wrong system\. The pass is refused before it starts\.
 Early microcode is read from \f[I]<dir>/usr/lib/firmware\f[R], so offline it
 requires \f[CR]\-\-sysroot\f[R] on every tier, unless the configuration sets
 \f[CR]microcode = "none"\f[R]\.
+.TP
+\f[B]\f[CB]\-\-regenerate\-initrd\f[B]\f[R]
+Rebuild every kept kernel's initrd instead of reusing the cached one,
+and copy it to the ESP again\. A cached initrd is reused for as long as
+the kernel version and the initrd \f[I]template\f[R] are unchanged, so an update
+to the generator itself, or to its own configuration, only takes effect
+with this\. A cached initrd is replaced only once its rebuild succeeds\.
+With tier \f[CR]none\f[R] there is nothing to rebuild\.
 
 .SS "mount\-modules"
 .TP
@@ -268,8 +276,9 @@ A symlink to that kernel's module tree, handed to the initrd generator as
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/initrds/<kver>/\f[B]\f[R]
 Host\-generated initrds and early microcode images, keyed by a hash of
-their inputs\. A pass that reaps removes every kver's directory here that
-isn't kept\.
+their inputs: the kernel version and the initrd \f[I]template\f[R]\.
+\f[CR]update \-\-regenerate\-initrd\f[R] rebuilds them in place\. A pass that reaps
+removes every kver's directory here that isn't kept\.
 .TP
 \f[B]\f[BI]/var/lib/boot\-manager/booted/<kver>\f[B]\f[R]
 Successful\-boot markers, written by \f[CR]boot\-manager report\-booted\f[R]\.
@@ -328,6 +337,15 @@ boot\-manager update \-\-offline \e
     \-\-usr     /mnt/usr/lib/kernels \e
     \-\-state   /mnt/var/lib/boot\-manager \e
     \-\-sysroot /mnt
+.fi
+.RE
+.PP
+dracut, or its configuration under \f[I]/etc/dracut\.conf\.d\f[R], changed, and every
+kept kernel should boot an initrd built with the new one:
+.RS
+.PP
+.nf
+boot\-manager update \-\-regenerate\-initrd
 .fi
 .RE
 

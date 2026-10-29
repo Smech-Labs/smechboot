@@ -70,6 +70,7 @@ fn ensure_writes_entry_images_and_loader_conf_idempotently() {
     let initrd = InitrdArtifact {
         path: initrd_src.path().join("6.18.2-stable.img"),
         key: "hash".to_string(),
+        fresh: false,
     };
     write(&initrd.path, b"INITRD");
 
@@ -119,7 +120,7 @@ fn ensure_omits_initrd_when_none_and_clears_stale_copy() {
 
     // A later pass that supplies an initrd adds it; dropping it again clears the
     // stale copy so the entry never points at a dead file.
-    let initrd = InitrdArtifact { path: cache.path().join("i.img"), key: "h".into() };
+    let initrd = InitrdArtifact { path: cache.path().join("i.img"), key: "h".into(), fresh: false };
     write(&initrd.path, b"INITRD");
     esp.ensure(&k, &vmlinuz, Some(&initrd)).unwrap();
     assert!(boot.path().join("abcd/6.18.2-stable/initrd").exists());
@@ -139,7 +140,7 @@ fn remove_retires_entry_and_images() {
     let k = Kernel::new("6.18.2-stable", "stable", 2);
     let vmlinuz = cache.path().join("6.18.2-stable/vmlinuz");
     write(&vmlinuz, b"VMLINUZ");
-    let initrd = InitrdArtifact { path: initrd_src.path().join("i.img"), key: "h".into() };
+    let initrd = InitrdArtifact { path: initrd_src.path().join("i.img"), key: "h".into(), fresh: false };
     write(&initrd.path, b"INITRD");
 
     let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
@@ -249,7 +250,7 @@ impl InitrdProvider for FakeInitrd {
     fn resolve(&mut self, kernel: &Kernel, _modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
         let path = self.cache.join(format!("{}.img", kernel.kver));
         write(&path, format!("initrd-{}", kernel.kver).as_bytes());
-        Ok(Some(InitrdArtifact { path, key: format!("hash-{}", kernel.kver) }))
+        Ok(Some(InitrdArtifact { path, key: format!("hash-{}", kernel.kver), fresh: false }))
     }
 }
 
@@ -597,7 +598,7 @@ fn a_failed_kernel_copy_leaves_nothing_behind() {
 fn initrd_art(dir: &Path, key: &str, bytes: &[u8]) -> InitrdArtifact {
     let path = dir.join(format!("{key}.img"));
     write(&path, bytes);
-    InitrdArtifact { path, key: key.to_string() }
+    InitrdArtifact { path, key: key.to_string(), fresh: false }
 }
 
 /// Editing the generator template rebuilds the initrd under a new key; a kernel
@@ -622,6 +623,28 @@ fn a_changed_initrd_key_is_recopied() {
     esp.ensure(&k, &vmlinuz, None).unwrap();
     assert!(!kdir.join("initrd").exists());
     assert!(!kdir.join("initrd.key").exists());
+}
+
+/// A regenerated initrd keeps its key -- the inputs did not change, the
+/// generator did -- so freshness alone has to carry it onto the ESP.
+#[test]
+fn a_fresh_initrd_under_the_same_key_is_recopied() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let kdir = boot.path().join("abcd/6.18.2-stable");
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default());
+    esp.ensure(&k, &vmlinuz, Some(&initrd_art(cache.path(), "aaaa", b"OLD-A"))).unwrap();
+
+    let stale = initrd_art(cache.path(), "aaaa", b"NEW-A");
+    esp.ensure(&k, &vmlinuz, Some(&stale)).unwrap();
+    assert_eq!(fs::read(kdir.join("initrd")).unwrap(), b"OLD-A", "an unchanged key alone is a no-op");
+
+    esp.ensure(&k, &vmlinuz, Some(&InitrdArtifact { fresh: true, ..stale })).unwrap();
+    assert_eq!(fs::read(kdir.join("initrd")).unwrap(), b"NEW-A");
+    assert_eq!(fs::read_to_string(kdir.join("initrd.key")).unwrap(), "aaaa");
 }
 
 /// An ESP populated before the key was recorded has an initrd and no key: it is

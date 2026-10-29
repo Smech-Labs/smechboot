@@ -70,7 +70,7 @@ fn usage() {
 
 usage:
   boot-manager update [--config <path>] [--state <dir>] [--usr <dir>]
-                      [--offline] [--sysroot <dir>]
+                      [--offline] [--sysroot <dir>] [--regenerate-initrd]
       Reconcile the boot menu to the keep-set: import kept kernels from
       /usr into the cache and ESP, reap the rest. <path> defaults to
       {DEFAULT_CONFIG}, <dir> to {DEFAULT_STATE}, --usr to
@@ -92,6 +92,12 @@ usage:
       Early microcode is read from <sysroot>/usr/lib/firmware, so
       offline it requires --sysroot too, unless the config sets
       [initrd] microcode = \"none\".
+
+      --regenerate-initrd rebuilds every kept kernel's initrd instead of
+      reusing the cached one, and recopies it to the ESP. A cached
+      initrd is reused for as long as the kver and the template are
+      unchanged, so an update to the generator itself or to its
+      config needs this to take effect.
 
   boot-manager mount-modules [--state <dir>] [--modules-root <dir>]
       Serve the running kernel's modules from the cache at
@@ -182,6 +188,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     let mut usr = UsrKernelSource::DEFAULT_DIR.to_string();
     let mut offline = false;
     let mut sysroot: Option<String> = None;
+    let mut regenerate_initrd = false;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -189,6 +196,7 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
             "--state" => state = next_value(&mut it, "--state")?,
             "--usr" => usr = next_value(&mut it, "--usr")?,
             "--offline" => offline = true,
+            "--regenerate-initrd" => regenerate_initrd = true,
             "--sysroot" => sysroot = Some(next_value(&mut it, "--sysroot")?),
             "--config" => config = Some(next_value(&mut it, "--config")?),
             other => return Err(format!("unknown flag {other:?}")),
@@ -249,8 +257,8 @@ fn run_update(args: &[String]) -> Result<UpdateReport, String> {
     // No running kernel at build time -- ensure the keep-set, never reap.
     let journal = if offline { journal.with_running(RunningSource::Absent) } else { journal };
 
-    let mut mgr =
-        Manager::new(source, cache, esp, initrd, journal, RetentionConfig { extra: cfg.extra });
+    let mut mgr = Manager::new(source, cache, esp, initrd, journal, RetentionConfig { extra: cfg.extra })
+        .regenerate_initrds(regenerate_initrd);
     let report = mgr.update().map_err(|e| e.to_string())?;
     for kver in mgr.cache().extracted_kvers() {
         eprintln!(
@@ -366,6 +374,9 @@ fn render_report(report: &UpdateReport) -> String {
     }
     lines.push(format!("kept:    {}", list_or_none(report.kept.iter().map(String::as_str))));
     lines.push(format!("reaped:  {}", list_or_none(report.reaped.iter().map(String::as_str))));
+    if !report.regenerated.is_empty() {
+        lines.push(format!("initrd:  regenerated {}", report.regenerated.join(", ")));
+    }
     if let Some(d) = &report.default {
         lines.push(format!("default: {d}"));
     }
@@ -470,6 +481,7 @@ mod tests {
         let r = UpdateReport {
             kept: vec!["b".into(), "a".into()],
             reaped: vec![],
+            regenerated: vec!["b".into()],
             default: Some("b".into()),
             default_unsaved: Some(("c".into(), "no efivarfs".into())),
             trial: Some("d".into()),
@@ -481,6 +493,7 @@ mod tests {
             "running kernel unknown: ensured keep-set, skipped reaping\n\
              kept:    b, a\n\
              reaped:  --\n\
+             initrd:  regenerated b\n\
              default: b\n\
              default: c not saved (no efivarfs); the loader orders the entries itself\n\
              trial:   d boots once on the next start\n\

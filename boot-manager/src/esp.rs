@@ -39,7 +39,8 @@ pub trait EspWriter {
     /// `vmlinuz` copied from the cache path, and -- when `initrd` is `Some` --
     /// its bytes placed and an `initrd` line written. `None` is the no-initrd
     /// tier: the entry omits `initrd` and any stale copy is cleared. Idempotent;
-    /// only writes on change.
+    /// only writes on change, where a [fresh](InitrdArtifact::fresh) initrd
+    /// counts as one.
     fn ensure(
         &mut self,
         kernel: &Kernel,
