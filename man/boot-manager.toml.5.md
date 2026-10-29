@@ -156,9 +156,9 @@ These placeholders are substituted per kernel:
 Generated initrds are cached under */var/lib/boot-manager/initrds/\<kver\>/*,
 keyed by (*kver*, *template*). Change the template, and the next pass
 regenerates and reaps what it superseded. A kernel's directory goes when the
-kernel is reaped, and so does any left by a kernel that's no longer kept. The key is taken before
-substitution, so a compose-time pass and the composed system's own passes
-share it.
+kernel is reaped, and so does any left by a kernel that's no longer kept. The
+key is taken before substitution, so a compose-time pass and the composed
+system's own passes share it.
 
 The key doesn't cover the generator itself. Upgrade dracut, or edit its
 configuration under */etc/dracut.conf.d*, and every kept kernel goes on

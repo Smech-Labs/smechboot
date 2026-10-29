@@ -314,9 +314,9 @@ that is not ours says which kernel to boot, and a one-shot would override it.
   fresh tier image. Detecting such changes on its own -- config-named input
   paths folded into the key -- is a possible later step; rebuilding a proven
   fallback's initrd unasked would then be a policy question, since a broken
-  generator would take out the fallback with the tip. An initrd is a *derived* artifact: its durability follows
-  module durability (section 1.3), so it needs no store of its own beyond the
-  `/var` cache and the ESP copy. Early microcode is a layer over every tier,
+  generator would take out the fallback with the tip. An initrd is a
+  *derived* artifact: its durability follows module durability (section 1.3),
+  so it needs no store of its own beyond the `/var` cache and the ESP copy. Early microcode is a layer over every tier,
   not a template flag: boot-manager builds one uncompressed cpio from
   `{sysroot}/usr/lib/firmware/{intel,amd}-ucode` and prepends it to what the
   tier resolves -- for tier *none* it is the whole initrd, and the kernel,
