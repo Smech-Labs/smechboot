@@ -160,6 +160,12 @@ kernel is reaped, and so does any left by a kernel that's no longer kept. The ke
 substitution, so a compose-time pass and the composed system's own passes
 share it.
 
+The key doesn't cover the generator itself. Upgrade dracut, or edit its
+configuration under */etc/dracut.conf.d*, and every kept kernel goes on
+booting the initrd it already has. Run `boot-manager update
+--regenerate-initrd` to rebuild them all with what is installed now; see
+boot-manager(8).
+
 ## Where does microcode come from?
 
 From whatever packages put in *\<sysroot\>/usr/lib/firmware/intel-ucode* and

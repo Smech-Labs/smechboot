@@ -164,6 +164,11 @@ regenerates and reaps what it superseded\. A kernel's directory goes when the
 kernel is reaped, and so does any left by a kernel that's no longer kept\. The key is taken before
 substitution, so a compose\-time pass and the composed system's own passes
 share it\.
+.PP
+The key doesn't cover the generator itself\. Upgrade dracut, or edit its
+configuration under \f[I]/etc/dracut\.conf\.d\f[R], and every kept kernel goes on
+booting the initrd it already has\. Run \f[CR]boot\-manager update \-\-regenerate\-initrd\f[R] to rebuild them all with what is installed now; see
+boot\-manager(8)\.
 
 .SS "Where does microcode come from?"
 .PP

@@ -143,7 +143,7 @@ there. Two consequences follow:
 | Kernel source (`<kver>.erofs` image + `.meta`, optional `.devel.erofs`) | `/usr/lib/kernels` -- RPM files (FHS) or signed erofs `/usr` slice (atomic) | package/slice upgrade mechanism | appears on install, reaped on upgrade -- read-only to boot-manager |
 | Kernel cache (copied-out `<kver>.erofs` + writable module overlay upper) | writable `/var/lib/boot-manager` | boot-manager | imported + materialized when kept, evicted on GC |
 | ESP entries (`vmlinuz` + `initrd` + BLS Type 1 entry + `loader.conf`) | FAT ESP (or ext4 `/boot` on split) | boot-manager | mirrors the keep-set; rewritten only on change |
-| Initrd cache (host-gen path) | writable `/var`, keyed by inputs-hash | boot-manager | regenerated on cache miss during `update`; derived from the cached `/lib/modules/<kver>` |
+| Initrd cache (host-gen path) | writable `/var`, keyed by inputs-hash | boot-manager | regenerated on cache miss during `update`, or for every kept kernel on `update --regenerate-initrd`; derived from the cached `/lib/modules/<kver>` |
 | Boot journal (success markers, running kver) | writable `/var` | boot-manager | append on `report-booted`, read on `update` |
 
 Nothing the package manager or a slice upgrade does erases a kept kernel's
@@ -305,7 +305,16 @@ that is not ours says which kernel to boot, and a one-shot would override it.
   `update` regenerates only on a cache miss and the ESP write stays a cheap
   byte-copy off the boot-critical path. The ESP keeps that key beside its copy
   (`$BOOT/<token>/<kver>/initrd.key`) and recopies when it changes, so a new
-  template reaches kernels already on the menu. An initrd is a *derived* artifact: its durability follows
+  template reaches kernels already on the menu. The key does not see the
+  generator's own tooling or config, so an upgraded dracut or an edited
+  `/etc/dracut.conf.d` takes effect only through `update --regenerate-initrd`,
+  which rebuilds past the cache, replaces the cached image only once the build
+  succeeds, and marks the result fresh: the ESP recopies a fresh initrd under
+  an unchanged key, and the microcode layer rebuilds its combined image over a
+  fresh tier image. Detecting such changes on its own -- config-named input
+  paths folded into the key -- is a possible later step; rebuilding a proven
+  fallback's initrd unasked would then be a policy question, since a broken
+  generator would take out the fallback with the tip. An initrd is a *derived* artifact: its durability follows
   module durability (section 1.3), so it needs no store of its own beyond the
   `/var` cache and the ESP copy. Early microcode is a layer over every tier,
   not a template flag: boot-manager builds one uncompressed cpio from
