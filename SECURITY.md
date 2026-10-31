@@ -202,6 +202,6 @@ Out of scope:
   `/var/lib/boot-manager`, or attach the disk. Those are root.
 - Secure Boot, module signing, and sd-boot's editor. boot-manager consumes those
   policies; it does not set them, and an `editor no` in `loader.conf` survives
-  its rewrites (it owns only the `default` and `timeout` lines).
+  its rewrites (it owns only the `default`, `timeout` and `logo-text` lines).
 - erofs, overlayfs, `mount(8)` and `fsck.erofs` defects -- report those
   upstream.
