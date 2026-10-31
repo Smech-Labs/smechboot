@@ -14,7 +14,7 @@
 //! boot_root   = "/boot"
 //! cmdline     = "root=LABEL=root ro"   # optional; else /etc/kernel/cmdline
 //! entry_token = "abcd..."              # optional; else /etc/machine-id
-//! timeout     = 0                      # 0 hides the menu; the default
+//! timeout     = 2                      # seconds; the default
 //! logo_text   = true                   # loader.conf logo-text yes|no
 //! extra       = 3
 //! tries       = 3                      # boot-counting attempts; 0 disables
@@ -81,8 +81,8 @@ pub struct Config {
     pub cmdline: Option<String>,
     /// `loader.conf` menu timeout, seconds.
     pub timeout: u32,
-    /// `loader.conf` `logo-text`: with the menu hidden, systemd-boot names the
-    /// booting entry under the firmware logo and waits for Esc.
+    /// `loader.conf` `logo-text`: systemd-boot keeps the menu hidden, names the
+    /// booting entry under the firmware logo and waits `timeout` for Esc.
     pub logo_text: bool,
     /// Retention X: extra previously-booted kernels to keep per type.
     pub extra: usize,
@@ -100,7 +100,7 @@ impl Default for Config {
             boot_root: PathBuf::from("/boot"),
             entry_token: None,
             cmdline: None,
-            timeout: 0,
+            timeout: 2,
             logo_text: true,
             extra: 3,
             tries: 3,

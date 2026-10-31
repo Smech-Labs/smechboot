@@ -74,16 +74,19 @@ a setting.
 `timeout` *integer*
 :   Menu timeout in seconds, written to *\<boot_root\>/loader/loader.conf*.
     Only the *default*, *timeout* and *logo-text* lines of that file belong
-    to `boot-manager`. Any other line an administrator adds is kept. `0`
-    hides the menu. Default: `0`.
+    to `boot-manager`. Any other line an administrator adds is kept. With
+    `logo_text` on, this is how long systemd-boot waits for Esc under the
+    firmware logo; with it off, how long the menu counts down. Default: `2`.
 
 `logo_text` *boolean*
-:   Written to *loader.conf* as *logo-text yes* or *logo-text no*. With the
-    menu hidden (`timeout = 0`), systemd-boot then draws the title of the
-    entry it's about to boot under the firmware logo and waits a moment for
-    Esc. Without it a hidden menu waits about 100 ms, too short for anyone to
-    open it. It does nothing while the menu is shown. Default: `true`. See
-    "How do I hide or show the boot menu?" below.
+:   `true` or `false`; TOML has no other boolean, so `yes`, `on` and `1` are
+    errors here. Written to *loader.conf* as *logo-text yes* or *logo-text
+    no*. When on, systemd-boot keeps the menu hidden, draws the title of the
+    entry it's about to boot under the firmware logo, and waits `timeout`
+    seconds for Esc. With `timeout = 0` it draws the title and boots after
+    about 100 ms, too short for anyone to open the menu. When off, the menu
+    is shown for `timeout` seconds. Default: `true`. See "How do I hide or
+    show the boot menu?" below.
 
 `extra` *integer*
 :   How many *additional* previously booted kernels to keep per kernel type,
@@ -205,19 +208,18 @@ on its own where no loader has.
 
 ## How do I hide or show the boot menu?
 
-It's hidden by default: `timeout = 0` with `logo_text` on. systemd-boot
+It's hidden by default: `logo_text` on with `timeout = 2`. systemd-boot
 doesn't show the menu. It puts
 "Booting \<title\>..." and "Press Esc to open the boot loader menu" under
-the firmware logo, waits two seconds, and boots. Esc in those two seconds
-opens the menu. On a machine with no screen, only a serial console, nothing
+the firmware logo, waits `timeout` seconds, and boots. Esc in that time
+opens the menu, which then waits for you instead of counting down. On a machine with no screen, only a serial console, nothing
 is drawn but the wait is the same. Esc may not get through a serial line on
 its own, so press Space there instead.
 
-To show it, set `timeout` to the number of seconds you want, `5` for
-example, and run `boot-manager update`, or wait for the next kernel update,
-which runs it for you. That's all. *logo-text* does nothing while the menu is
-shown, so there's no need to turn it off. To hide it again, remove the
-`timeout` line or set it back to `0`.
+For a longer or shorter wait, set `timeout` to the number of seconds you
+want and run `boot-manager update`, or wait for the next kernel update,
+which runs it for you. To show the menu instead, set `logo_text = false`;
+it then counts down from `timeout`. To go back, remove the `logo_text` line.
 
 To see the menu on the next boot only, without changing anything:
 
@@ -231,13 +233,13 @@ Things that get in the way:
   overrides *loader.conf*. `boot-manager` doesn't touch it. If your setting
   seems to be ignored, `bootctl set-timeout ""` removes the variable.
 - *logo-text* needs a systemd-boot that knows it. One that doesn't ignores
-  the line, and with `timeout = 0` it waits only about 100 ms, too short to
-  open the menu. `bootctl update` won't replace a loader with one of the
-  same version, so if *$BOOT* has an older build than */usr*,
-  `bootctl install` copies it over.
-- `logo_text = false` with `timeout = 0` gives you that same 100 ms wait on
-  purpose. Only use it if you never need the menu, or have another way in,
-  like the `systemctl` command above.
+  the line and shows the menu for `timeout` seconds instead, and so does a
+  build that predates *logo-text* using `timeout`. `bootctl update` won't
+  replace a loader with one of the same version, so if *$BOOT* has an older
+  build than */usr*, `bootctl install` copies it over.
+- `timeout = 0` boots after about 100 ms, too short to open the menu, with
+  or without `logo_text`. Only use it if you never need the menu, or have
+  another way in, like the `systemctl` command above.
 
 # COMPOSE-TIME USE
 

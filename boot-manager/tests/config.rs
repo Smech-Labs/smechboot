@@ -36,7 +36,7 @@ fn empty_config_is_all_defaults() {
     assert_eq!(cfg.boot_root.to_str(), Some("/boot"));
     assert_eq!(cfg.entry_token, None);
     assert_eq!(cfg.cmdline, None);
-    assert_eq!(cfg.timeout, 0, "the menu is hidden unless a config says otherwise");
+    assert_eq!(cfg.timeout, 2, "logo-text waits two seconds unless a config says otherwise");
     assert!(cfg.logo_text, "logo-text is on unless a config says otherwise");
     assert_eq!(cfg.extra, 3);
     assert_eq!(cfg.initrd.tier, InitrdTier::None);
