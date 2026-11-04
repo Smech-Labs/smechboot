@@ -278,3 +278,30 @@ fn an_unreadable_cache_root_does_not_fail_retain() {
         assert!(got.is_ok(), "{got:?}");
     }
 }
+
+/// An orphan that cannot be removed is skipped with a warning; its siblings
+/// are still reaped and the pass goes on.
+#[test]
+fn an_orphan_that_cannot_be_removed_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = TempDir::new().unwrap();
+    let initrds = state.path().join("initrds");
+    let stuck = initrds.join("7.0.8-stable/ucode");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("u0.img"), b"x").unwrap();
+    std::fs::create_dir_all(initrds.join("7.0.9-stable")).unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root writes through mode 0555, so there is no failure to provoke.
+    let provoked = std::fs::write(stuck.join("probe"), b"").is_err();
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+
+    let got = host.retain(&["7.1.3-stable".to_string()].into());
+    let stuck_left = stuck.join("u0.img").exists();
+
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(got.is_ok(), "{got:?}");
+    assert!(!initrds.join("7.0.9-stable").exists(), "the removable sibling is reaped");
+    if provoked {
+        assert!(stuck_left, "the stuck orphan stays");
+    }
+}
