@@ -18,6 +18,7 @@
 //! and the microcode cpio's bytes. A microcode package update therefore changes
 //! the key, and the ESP recopies every kept kernel's initrd.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -161,7 +162,7 @@ impl<P: InitrdProvider> Microcode<P> {
 impl<P: InitrdProvider> InitrdProvider for Microcode<P> {
     /// The inner tier's, then the `ucode/` images: the same directory as the
     /// host tier's, which removing twice leaves the same.
-    fn retain(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+    fn retain(&mut self, keep: &BTreeSet<String>) -> Result<(), Error> {
         self.inner.retain(keep)?;
         if self.firmware.is_some() {
             crate::initrd::retain_kvers(&self.dir, keep)?;

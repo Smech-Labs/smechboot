@@ -24,6 +24,7 @@
 use crate::host_initrd::{Generator, HostInitrd};
 use crate::kernel::Kernel;
 use crate::Error;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// A ready-to-place initrd: bytes with early microcode (`*-ucode.cpio`) already
@@ -62,7 +63,7 @@ pub trait InitrdProvider {
     /// Drop what this provider cached for every kernel version not in `keep`:
     /// the ones a pass reaped, and any a pass before this method existed left
     /// behind. Tier *none* caches nothing.
-    fn retain(&mut self, _keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+    fn retain(&mut self, _keep: &BTreeSet<String>) -> Result<(), Error> {
         Ok(())
     }
 
@@ -84,7 +85,7 @@ pub trait InitrdProvider {
 /// and is left alone; one that cannot be removed, or a `dir` that cannot be
 /// read, is warned about and skipped, so a stuck entry never fails the pass
 /// that reaped its kernel.
-pub fn retain_kvers(dir: &Path, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+pub fn retain_kvers(dir: &Path, keep: &BTreeSet<String>) -> Result<(), Error> {
     let entries = match crate::fsops::read_dir_or_empty(dir) {
         Ok(entries) => entries,
         Err(e) => {
@@ -155,7 +156,7 @@ impl<G: Generator> InitrdProvider for InitrdBackend<G> {
         }
     }
 
-    fn retain(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+    fn retain(&mut self, keep: &BTreeSet<String>) -> Result<(), Error> {
         match self {
             InitrdBackend::None(p) => p.retain(keep),
             InitrdBackend::Host(p) => p.retain(keep),

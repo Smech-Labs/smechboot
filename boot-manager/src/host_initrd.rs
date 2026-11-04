@@ -18,6 +18,7 @@
 //! regenerates only on a cache miss and reaps superseded keys so `/var` does not
 //! accumulate stale images.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -82,7 +83,7 @@ impl<G: Generator> HostInitrd<G> {
 }
 
 impl<G: Generator> InitrdProvider for HostInitrd<G> {
-    fn retain(&mut self, keep: &std::collections::BTreeSet<String>) -> Result<(), Error> {
+    fn retain(&mut self, keep: &BTreeSet<String>) -> Result<(), Error> {
         crate::initrd::retain_kvers(&self.dir, keep)
     }
 
