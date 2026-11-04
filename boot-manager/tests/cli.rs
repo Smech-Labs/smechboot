@@ -468,3 +468,45 @@ fn a_live_update_with_no_kernels_reports_empty() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(stdout(&out), "kept:    --\nreaped:  --\n");
 }
+
+#[test]
+fn an_unknown_flag_is_an_error_in_every_subcommand() {
+    for cmd in ["update", "mount-modules", "report-booted"] {
+        let out = run(&[cmd, "--frobnicate"]);
+        assert!(!out.status.success(), "{cmd} accepted an unknown flag");
+        let text = stderr(&out);
+        assert!(text.starts_with(&format!("{cmd}: unknown flag \"--frobnicate\"")), "{cmd}: {text}");
+    }
+}
+
+/// The running kernel was never imported into this state dir, so there is
+/// nothing to serve; the error names it instead of mounting anything.
+#[test]
+fn mount_modules_for_a_kernel_not_in_the_cache_fails() {
+    let state = TempDir::new().unwrap();
+    let root = TempDir::new().unwrap();
+    let out = run(&[
+        "mount-modules",
+        "--state",
+        state.path().to_str().unwrap(),
+        "--modules-root",
+        root.path().to_str().unwrap(),
+    ]);
+
+    assert!(!out.status.success());
+    let text = stderr(&out);
+    assert!(text.starts_with("mount-modules: ") && text.contains(&running_kver()), "{text}");
+    assert!(!root.path().join(running_kver()).exists(), "nothing was mounted or created");
+}
+
+/// Marking a kernel other than the running one repairs the record and never
+/// touches the default, so no config or ESP is read.
+#[test]
+fn report_booted_for_another_kver_only_marks_it() {
+    let state = TempDir::new().unwrap();
+    let out = run(&["report-booted", "1.2.3-other", "--config", "/nonexistent.toml", "--state", state.path().to_str().unwrap()]);
+
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "marked 1.2.3-other booted-ok\n");
+    assert!(state.path().join("booted/1.2.3-other").exists());
+}
