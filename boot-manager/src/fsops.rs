@@ -85,3 +85,54 @@ pub fn read_trimmed(path: &Path) -> Result<Option<String>, String> {
         Err(e) => Err(format!("read {}: {e}", path.display())),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    /// A file `f` and a directory `d`: each error below is a file/directory
+    /// mismatch, so it fails the same way under root.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("boot-manager-fsops-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("d")).unwrap();
+        fs::write(dir.join("f"), b"x").unwrap();
+        dir
+    }
+
+    #[test]
+    fn errors_name_the_path_and_never_pass_for_absent() {
+        let dir = scratch("errors");
+        let (f, d) = (dir.join("f"), dir.join("d"));
+        let missing = dir.join("missing");
+
+        assert!(mkdir_p(&f.join("sub")).unwrap_err().starts_with("mkdir "));
+        assert!(copy_if_absent(&missing, &d.join("x")).unwrap_err().starts_with("stat "));
+        assert!(copy(&f, &f.join("x")).unwrap_err().starts_with("copy "));
+        assert!(write_if_changed(&f.join("x"), b"y").unwrap_err().starts_with("mkdir "));
+        assert!(write_if_changed(&d, b"y").unwrap_err().starts_with("write "));
+        assert!(remove_file_idem(&d).unwrap_err().starts_with("rm "));
+        assert!(remove_dir_idem(&f).unwrap_err().starts_with("rm -r "));
+        assert!(read_dir_or_empty(&f).unwrap_err().starts_with("read dir "));
+        assert!(read_trimmed(&d).unwrap_err().starts_with("read "));
+
+        assert_eq!(remove_file_idem(&missing), Ok(()));
+        assert_eq!(remove_dir_idem(&missing), Ok(()));
+        assert!(read_dir_or_empty(&missing).unwrap().is_empty());
+        assert_eq!(read_trimmed(&missing), Ok(None));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_if_changed_skips_identical_contents() {
+        let dir = scratch("unchanged");
+        let f = dir.join("f");
+        let before = fs::metadata(&f).unwrap().ino();
+        write_if_changed(&f, b"x").unwrap();
+        assert_eq!(fs::metadata(&f).unwrap().ino(), before, "an atomic write would have replaced the inode");
+        write_if_changed(&f, b"  \n").unwrap();
+        assert_eq!(read_trimmed(&f), Ok(None), "blank reads as absent");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
