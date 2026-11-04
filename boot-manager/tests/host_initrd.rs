@@ -257,3 +257,24 @@ fn a_failing_generator_command_is_named_in_the_error() {
     let err = fail.unwrap_err().to_string();
     assert!(err.contains("false 7.1.3-stable"), "{err}");
 }
+
+/// F1 of the 2026-11-01 boot-manager review: an unreadable cache root failed
+/// the pass after its reap had already completed.
+#[test]
+fn an_unreadable_cache_root_does_not_fail_retain() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = TempDir::new().unwrap();
+    let initrds = state.path().join("initrds");
+    std::fs::create_dir_all(initrds.join("7.0.9-stable")).unwrap();
+    std::fs::set_permissions(&initrds, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads through mode 000, so there is no failure to provoke.
+    let provoked = std::fs::read_dir(&initrds).is_err();
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+
+    let got = host.retain(&["7.1.3-stable".to_string()].into());
+
+    std::fs::set_permissions(&initrds, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if provoked {
+        assert!(got.is_ok(), "{got:?}");
+    }
+}
