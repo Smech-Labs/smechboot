@@ -53,6 +53,27 @@ fn import_copies_optional_devel() {
     assert!(state.path().join("kernels/6.18.2-lts-6.18/devel.erofs").exists());
 }
 
+/// A devel image installed after its kernel was imported reaches the cache on
+/// a later pass, which runs import again over the cached image.
+#[test]
+fn a_late_devel_import_leaves_the_cached_image_alone() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("7.1.3-stable", "stable", 1);
+    cache.import(&k, &artifacts(usr.path(), "7.1.3-stable", false)).unwrap();
+    let image = state.path().join("kernels/7.1.3-stable/image.erofs");
+    let mtime = fs::metadata(&image).unwrap().modified().unwrap();
+
+    let arts = artifacts(usr.path(), "7.1.3-stable", true);
+    fs::write(&arts.image, "DIFFERENT:7.1.3-st").unwrap();
+    cache.import(&k, &arts).unwrap();
+    cache.import(&k, &arts).unwrap();
+
+    let devel = state.path().join("kernels/7.1.3-stable/devel.erofs");
+    assert_eq!(fs::read_to_string(devel).unwrap(), "DEVEL");
+    assert_eq!(fs::read_to_string(&image).unwrap(), "IMAGE:7.1.3-stable");
+    assert_eq!(fs::metadata(&image).unwrap().modified().unwrap(), mtime);
+}
+
 #[test]
 fn import_is_idempotent_and_never_reclobbers() {
     let (state, usr, mut cache) = setup();
