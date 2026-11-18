@@ -38,7 +38,7 @@ fn empty_config_is_all_defaults() {
     assert_eq!(cfg.cmdline, None);
     assert_eq!(cfg.timeout, 2, "logo-text waits two seconds unless a config says otherwise");
     assert!(cfg.logo_text, "logo-text is on unless a config says otherwise");
-    assert_eq!(cfg.extra, 3);
+    assert_eq!(cfg.extra, 1, "one extra booted kernel unless a config says otherwise");
     assert_eq!(cfg.initrd.tier, InitrdTier::None);
     assert!(cfg.initrd.template.is_empty());
     assert!(cfg.initrd.microcode, "early microcode is on unless a config says otherwise");

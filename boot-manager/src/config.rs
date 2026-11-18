@@ -16,7 +16,7 @@
 //! entry_token = "abcd..."              # optional; else /etc/machine-id
 //! timeout     = 2                      # seconds; the default
 //! logo_text   = true                   # loader.conf logo-text yes|no
-//! extra       = 3
+//! extra       = 1                      # extra booted kernels kept; the default
 //! tries       = 3                      # boot-counting attempts; 0 disables
 //!
 //! [initrd]
@@ -102,7 +102,7 @@ impl Default for Config {
             cmdline: None,
             timeout: 2,
             logo_text: true,
-            extra: 3,
+            extra: 1,
             tries: 3,
             initrd: InitrdConfig { tier: InitrdTier::None, template: Vec::new(), microcode: true },
         }
