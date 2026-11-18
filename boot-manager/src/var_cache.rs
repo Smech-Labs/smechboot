@@ -296,23 +296,34 @@ impl Fnv {
 /// Feed every entry under `dir` into `h` in name order: its path relative to
 /// `root`, its kind, and its contents, link target or device number. A
 /// whiteout is a 0/0 character device, so a removed base module counts too.
-/// Returns whether there was any entry; a missing `dir` has none.
+/// A directory with nothing in it below counts as nothing: dkms's namespace
+/// leaves an empty `build/` mount point in every kernel's upper, and that is
+/// no reason to rebuild an initrd. Returns whether anything was fed; a
+/// missing `dir` feeds nothing.
 fn hash_tree(root: &Path, dir: &Path, h: &mut Fnv) -> Result<bool, Error> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
     let mut entries = fsops::read_dir_or_empty(dir).map_err(Error::Store)?;
     entries.sort_by_key(|e| e.file_name());
-    let any = !entries.is_empty();
+    let mut any = false;
     for entry in entries {
         let path = entry.path();
         let md = fs::symlink_metadata(&path).map_err(|e| Error::Store(format!("stat {}: {e}", path.display())))?;
         let rel = path.strip_prefix(root).unwrap_or(&path);
-        h.write(rel.as_os_str().as_encoded_bytes());
         let ft = md.file_type();
         if ft.is_dir() {
-            h.write(b"d");
-            hash_tree(root, &path, h)?;
-        } else if ft.is_file() {
+            let mut below = Fnv::new();
+            if hash_tree(root, &path, &mut below)? {
+                h.write(rel.as_os_str().as_encoded_bytes());
+                h.write(b"d");
+                h.write(&below.0.to_le_bytes());
+                any = true;
+            }
+            continue;
+        }
+        h.write(rel.as_os_str().as_encoded_bytes());
+        any = true;
+        if ft.is_file() {
             h.write(b"f");
             let bytes = fs::read(&path).map_err(|e| Error::Store(format!("read {}: {e}", path.display())))?;
             h.write(&bytes);

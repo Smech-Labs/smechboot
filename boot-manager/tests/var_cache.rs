@@ -357,3 +357,20 @@ fn local_modules_refuses_a_bad_kver() {
     let (_state, _usr, cache) = setup();
     assert!(cache.local_modules("../etc").is_err());
 }
+
+/// dkms's namespace leaves an empty `build/` mount point in each kernel's
+/// upper even when it builds nothing; that must not cost an initrd rebuild.
+#[test]
+fn empty_directories_in_the_upper_are_nothing_built() {
+    let (state, _usr, cache) = setup();
+    let kver = "7.1.3-stable";
+    let up = upper(state.path(), kver);
+    fs::create_dir_all(up.join("build")).unwrap();
+    fs::create_dir_all(up.join("updates/dkms")).unwrap();
+    assert_eq!(cache.local_modules(kver).unwrap(), None);
+
+    fs::write(up.join("updates/dkms/ixgbe.ko"), "KO").unwrap();
+    let with_module = cache.local_modules(kver).unwrap().expect("a module below counts");
+    fs::remove_dir(up.join("build")).unwrap();
+    assert_eq!(cache.local_modules(kver).unwrap(), Some(with_module), "the empty build/ never counted");
+}
