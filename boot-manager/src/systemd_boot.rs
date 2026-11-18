@@ -117,11 +117,57 @@ pub struct SystemdBootEsp<D: EntryDefault> {
     /// Whether this pass has already written `loader.conf` (see
     /// [`Self::ensure_loader_conf`]).
     loader_conf_written: bool,
+    /// Bytes free on `$BOOT`; [`statvfs_free`] outside tests.
+    free_space: FreeSpace,
+}
+
+/// Measures the bytes still free for writing on the filesystem holding a
+/// path.
+pub type FreeSpace = fn(&Path) -> std::io::Result<u64>;
+
+/// Headroom over the raw byte count of a kernel's copies: FAT rounds every
+/// file up to a cluster (up to 64 KiB), and the entry, key and directory take
+/// a few more.
+const ESP_SLACK: u64 = 1 << 20;
+
+pub fn statvfs_free(path: &Path) -> std::io::Result<u64> {
+    let st = rustix::fs::statvfs(path)?;
+    Ok(st.f_bavail.saturating_mul(st.f_frsize))
 }
 
 impl<D: EntryDefault> SystemdBootEsp<D> {
     pub fn new(cfg: SystemdBootConfig, default: D) -> Self {
-        SystemdBootEsp { cfg, default, loader_conf_written: false }
+        SystemdBootEsp { cfg, default, loader_conf_written: false, free_space: statvfs_free }
+    }
+
+    /// Replace how free space on `$BOOT` is measured -- for tests, which cannot
+    /// fill a real filesystem on demand.
+    pub fn with_free_space(mut self, f: FreeSpace) -> Self {
+        self.free_space = f;
+        self
+    }
+
+    /// Refuse, before writing a byte, a kernel whose copies would not fit:
+    /// running out halfway leaves a `linux` with no `initrd` and no entry, and
+    /// an `update` that fails on every pass after.
+    fn check_room(&self, kver: &str, needed: u64) -> Result<(), Error> {
+        if needed == 0 {
+            return Ok(());
+        }
+        let root = &self.cfg.boot_root;
+        let free = (self.free_space)(root)
+            .map_err(|e| Error::Esp(format!("statvfs {}: {e}", root.display())))?;
+        let needed = needed + ESP_SLACK;
+        vlog!("esp: {kver} needs {} KiB, {} KiB free", needed >> 10, free >> 10);
+        if needed > free {
+            return Err(Error::EspFull(format!(
+                "{kver} needs {} MiB on {}, {} MiB free",
+                needed.div_ceil(1 << 20),
+                root.display(),
+                free >> 20
+            )));
+        }
+        Ok(())
     }
 
     fn entries_dir(&self) -> PathBuf {
@@ -277,20 +323,26 @@ impl<D: EntryDefault> EspWriter for SystemdBootEsp<D> {
     ) -> Result<(), Error> {
         let kver = &kernel.kver;
         let dir = self.kernel_dir(kver);
-        fsops::mkdir_p(&dir).map_err(Error::Esp)?;
-
-        fsops::copy_if_absent(vmlinuz, &dir.join("linux")).map_err(Error::Esp)?;
+        let dst_linux = dir.join("linux");
         let dst_initrd = dir.join("initrd");
         let dst_key = dir.join("initrd.key");
+        // The key is written after the bytes, so a crash between the two
+        // reads as a stale key and recopies.
+        let recopy_initrd = initrd.is_some_and(|art| {
+            art.fresh || fs::read_to_string(&dst_key).ok().as_deref() != Some(art.key.as_str())
+        });
+        let needed = copy_cost(vmlinuz, &dst_linux, false)?
+            + initrd.map_or(Ok(0), |art| copy_cost(&art.path, &dst_initrd, recopy_initrd))?;
+        self.check_room(kver, needed)?;
+
+        fsops::mkdir_p(&dir).map_err(Error::Esp)?;
+        fsops::copy_if_absent(vmlinuz, &dst_linux).map_err(Error::Esp)?;
         match initrd {
-            // The key is written after the bytes, so a crash between the two
-            // reads as a stale key and recopies.
             Some(art) => {
-                let placed = fs::read_to_string(&dst_key).ok();
-                if placed.as_deref() == Some(art.key.as_str()) && !art.fresh {
-                    fsops::copy_if_absent(&art.path, &dst_initrd).map_err(Error::Esp)?;
-                } else {
+                if recopy_initrd {
                     fsops::copy(&art.path, &dst_initrd).map_err(Error::Esp)?;
+                } else {
+                    fsops::copy_if_absent(&art.path, &dst_initrd).map_err(Error::Esp)?;
                 }
                 fsops::write_if_changed(&dst_key, art.key.as_bytes()).map_err(Error::Esp)?;
             }
@@ -487,6 +539,16 @@ pub fn decode_efivar_string(raw: &[u8]) -> Option<String> {
 /// Both numbers are systemd-boot's, written by renaming the file; the entry id
 /// is what is left. A `+` not followed by a counter stays put -- a kver may
 /// legitimately end in one.
+/// Bytes a copy of `src` to `dst` would add while it is staged: none when
+/// `dst` already holds it (the rule [`fsops::copy_if_absent`] applies), else
+/// the whole of `src` -- an atomic replace holds the old file until the
+/// rename, so it never pays for itself.
+fn copy_cost(src: &Path, dst: &Path, always: bool) -> Result<u64, Error> {
+    let len = fs::metadata(src).map_err(|e| Error::Esp(format!("stat {}: {e}", src.display())))?.len();
+    let present = !always && fs::metadata(dst).is_ok_and(|m| m.len() == len);
+    Ok(if present { 0 } else { len })
+}
+
 fn strip_counter(stem: &str) -> &str {
     match stem.rsplit_once('+') {
         Some((base, counter)) if is_counter(counter) => base,

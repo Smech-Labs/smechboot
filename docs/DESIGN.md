@@ -344,6 +344,20 @@ keep-set mirror with the same lifecycle as the ESP entries (section 5), the
 durable copy still living in the `/var` cache. The chosen layout caps X; expose
 X's upper bound accordingly, per consumer.
 
+A full ESP must not wedge `update`. Two rules keep it from doing so:
+
+- Reaped entries leave the ESP before any kept kernel is copied, so a new tip
+  gets the room the reap frees. (Copy-then-reap once ran out of room on the
+  tip's initrd, failed the pass before its reap, and failed every pass after.)
+- Each kernel's copies are measured against free space (`statvfs`, plus 1 MiB
+  for FAT cluster rounding) before a byte lands, so a kernel that cannot fit
+  leaves nothing half-written. On `EspFull`, `update` gives up kernels kept
+  only by X, oldest release first (`policy::squeeze`), and retries; they are
+  evicted like a reap and reported as `squeezed`. X is therefore a ceiling, not
+  a promise. The mandatory set (running, tip, last-good) is never given up --
+  an ESP that cannot hold it fails the pass -- and nothing is squeezed while
+  the running kernel is unknown (section 6.1).
+
 The `/var` cache holds N per-kernel erofs images (each carrying a full
 `/lib/modules/<kver>`), so it dwarfs the ESP and must live on roomy writable
 storage, never on FAT. Because each kernel is one image mounted read-only (not an

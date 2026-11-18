@@ -374,6 +374,9 @@ fn render_report(report: &UpdateReport) -> String {
     }
     lines.push(format!("kept:    {}", list_or_none(report.kept.iter().map(String::as_str))));
     lines.push(format!("reaped:  {}", list_or_none(report.reaped.iter().map(String::as_str))));
+    if !report.squeezed.is_empty() {
+        lines.push(format!("squeezed: {} (no room on the ESP; extra kernels given up)", report.squeezed.join(", ")));
+    }
     if !report.regenerated.is_empty() {
         lines.push(format!("initrd:  regenerated {}", report.regenerated.join(", ")));
     }
@@ -481,6 +484,7 @@ mod tests {
         let r = UpdateReport {
             kept: vec!["b".into(), "a".into()],
             reaped: vec![],
+            squeezed: vec!["f".into()],
             regenerated: vec!["b".into()],
             default: Some("b".into()),
             default_unsaved: Some(("c".into(), "no efivarfs".into())),
@@ -493,6 +497,7 @@ mod tests {
             "running kernel unknown: ensured keep-set, skipped reaping\n\
              kept:    b, a\n\
              reaped:  --\n\
+             squeezed: f (no room on the ESP; extra kernels given up)\n\
              initrd:  regenerated b\n\
              default: b\n\
              default: c not saved (no efivarfs); the loader orders the entries itself\n\

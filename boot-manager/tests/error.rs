@@ -8,6 +8,7 @@ fn each_error_is_prefixed_with_its_subsystem() {
     for (e, want) in [
         (Error::Store("x".into()), "store: x"),
         (Error::Esp("x".into()), "esp: x"),
+        (Error::EspFull("x".into()), "esp: full: x"),
         (Error::EfiVarsUnavailable("x".into()), "esp: EFI variables unavailable: x"),
         (Error::Initrd("x".into()), "initrd: x"),
         (Error::Journal("x".into()), "boot journal: x"),

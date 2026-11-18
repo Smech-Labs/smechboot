@@ -92,7 +92,9 @@ a setting.
 :   How many *additional* previously booted kernels to keep per kernel type,
     on top of the mandatory set: the running kernel, the last known good one,
     each type's tip, and a not-yet-booted update. `0` keeps only the
-    mandatory set. Default: `3`.
+    mandatory set. Default: `3`. This is a ceiling: when the ESP has no
+    room for a new kernel, `update` gives up these extra kernels, oldest
+    first, until it fits, and reports them as *squeezed*.
 
 `tries` *integer*
 :   systemd-boot boot-counting attempts, stamped into the entry filename of a

@@ -14,7 +14,7 @@ use boot_manager::kernel::Kernel;
 use boot_manager::policy::RetentionConfig;
 use boot_manager::store::{KernelArtifacts, KernelCache, KernelSource};
 use boot_manager::systemd_boot::{
-    release_name, EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp,
+    release_name, statvfs_free, EntryDefault, MemoryEntryDefault, SystemdBootConfig, SystemdBootEsp,
 };
 use boot_manager::{Error, Manager};
 
@@ -588,7 +588,8 @@ fn a_failed_kernel_copy_leaves_nothing_behind() {
     assert!(esp.ensure(&k, Path::new("/nonexistent/vmlinuz"), None).is_err());
 
     let left: Vec<_> = fs::read_dir(boot.path().join("abcd/6.18.2-stable"))
-        .unwrap()
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|e| e.file_name())
         .collect();
@@ -745,4 +746,72 @@ fn logo_text_off_is_written_as_no() {
     esp.ensure(&k, &vmlinuz, None).unwrap();
 
     assert_eq!(fs::read_to_string(&conf).unwrap(), "default @saved\ntimeout 0\nlogo-text no\n");
+}
+
+fn no_room(_: &Path) -> std::io::Result<u64> {
+    Ok(0)
+}
+
+fn statvfs_fails(_: &Path) -> std::io::Result<u64> {
+    Err(std::io::Error::other("no such filesystem"))
+}
+
+/// Running out halfway is what left ur-framework a `linux` with no `initrd`
+/// and no entry. A kernel that cannot fit is refused before a byte lands.
+#[test]
+fn a_kernel_that_does_not_fit_is_refused_before_anything_is_written() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let art = initrd_art(cache.path(), "k1", b"INITRD");
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default())
+        .with_free_space(no_room);
+    let err = esp.ensure(&k, &vmlinuz, Some(&art)).unwrap_err();
+
+    assert!(matches!(err, Error::EspFull(_)), "{err}");
+    assert!(err.to_string().contains("6.18.2-stable needs 2 MiB"), "{err}");
+    assert_eq!(fs::read_dir(boot.path()).unwrap().count(), 0, "nothing may land");
+}
+
+#[test]
+fn a_kernel_already_in_place_needs_no_room() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+    let art = initrd_art(cache.path(), "k1", b"INITRD");
+    SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default())
+        .ensure(&k, &vmlinuz, Some(&art))
+        .unwrap();
+
+    let mut full = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default())
+        .with_free_space(no_room);
+    full.ensure(&k, &vmlinuz, Some(&art)).unwrap();
+
+    // A rebuilt initrd is a new copy, and that needs room again.
+    let rebuilt = initrd_art(cache.path(), "k2", b"INITRD2");
+    assert!(matches!(full.ensure(&k, &vmlinuz, Some(&rebuilt)), Err(Error::EspFull(_))));
+    assert_eq!(fs::read(boot.path().join("abcd/6.18.2-stable/initrd")).unwrap(), b"INITRD");
+}
+
+#[test]
+fn an_unmeasurable_esp_is_an_ordinary_error() {
+    let boot = tempdir().unwrap();
+    let cache = tempdir().unwrap();
+    let k = Kernel::new("6.18.2-stable", "stable", 2);
+    let vmlinuz = staged_kernel(cache.path(), &k.kver);
+
+    let mut esp = SystemdBootEsp::new(cfg(boot.path()), MemoryEntryDefault::default())
+        .with_free_space(statvfs_fails);
+    let err = esp.ensure(&k, &vmlinuz, None).unwrap_err();
+    assert!(matches!(err, Error::Esp(ref m) if m.starts_with("statvfs ")), "{err}");
+}
+
+#[test]
+fn statvfs_reports_room_on_a_real_filesystem() {
+    let dir = tempdir().unwrap();
+    assert!(statvfs_free(dir.path()).unwrap() > 0);
+    assert!(statvfs_free(&dir.path().join("missing")).is_err());
 }

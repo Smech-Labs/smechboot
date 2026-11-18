@@ -48,7 +48,7 @@ pub use var_cache::{
 };
 pub use var_journal::{RunningSource, VarJournal};
 pub use policy::{
-    choose_default, choose_trial, compute_keep_set, DefaultChoice, Keep, KeepDecision,
+    choose_default, choose_trial, compute_keep_set, squeeze, DefaultChoice, Keep, KeepDecision,
     KeepReason, RetentionConfig, Saved, SavedDefault, SeedReason,
 };
 pub use runtime::{mount_running_modules, MountReport, MODULES_ROOT, OSRELEASE};
@@ -57,6 +57,9 @@ pub use runtime::{mount_running_modules, MountReport, MODULES_ROOT, OSRELEASE};
 pub enum Error {
     Store(String),
     Esp(String),
+    /// The ESP has no room for a kernel. Distinct from `Esp` so an `update`
+    /// can give up an `extra` kernel and try again.
+    EspFull(String),
     /// The firmware's EFI variables are out of reach, so the saved default
     /// cannot be written. Distinct from `Esp` so an `update` can carry on.
     EfiVarsUnavailable(String),
@@ -69,6 +72,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Store(m) => write!(f, "store: {m}"),
             Error::Esp(m) => write!(f, "esp: {m}"),
+            Error::EspFull(m) => write!(f, "esp: full: {m}"),
             Error::EfiVarsUnavailable(m) => write!(f, "esp: EFI variables unavailable: {m}"),
             Error::Initrd(m) => write!(f, "initrd: {m}"),
             Error::Journal(m) => write!(f, "boot journal: {m}"),

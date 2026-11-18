@@ -123,6 +123,26 @@ pub fn compute_keep_set<'a>(
     KeepDecision { keep, reap }
 }
 
+/// Give up one kernel kept only by the `extra` knob, when the ESP has no room
+/// for the whole keep-set: the oldest such kernel moves from `keep` to `reap`
+/// and is returned. `extra` is a ceiling, not a promise -- a full ESP must not
+/// stop the tip from landing. None when only the mandatory set (running, tip,
+/// last-good) is left, which is never given up.
+pub fn squeeze<'a>(decision: &mut KeepDecision<'a>) -> Option<&'a Kernel> {
+    let i = decision
+        .keep
+        .iter()
+        .enumerate()
+        .filter(|(_, kp)| kp.reasons.iter().all(|r| *r == KeepReason::Extra))
+        .min_by(|(_, a), (_, b)| {
+            (a.kernel.release, &a.kernel.kver).cmp(&(b.kernel.release, &b.kernel.kver))
+        })
+        .map(|(i, _)| i)?;
+    let victim = decision.keep.remove(i).kernel;
+    decision.reap.push(victim);
+    Some(victim)
+}
+
 /// What to do with the saved default boot entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DefaultChoice<'a> {

@@ -7,7 +7,7 @@ use crate::initrd::InitrdProvider;
 use crate::journal::BootJournal;
 use crate::kernel::Kernel;
 use crate::policy::{
-    choose_default, choose_trial, compute_keep_set, DefaultChoice, KeepDecision, KeepReason,
+    choose_default, choose_trial, compute_keep_set, squeeze, DefaultChoice, KeepDecision, KeepReason,
     RetentionConfig, SavedDefault,
 };
 use crate::store::{KernelCache, KernelSource};
@@ -30,6 +30,8 @@ pub struct UpdateReport {
     /// The tip that would have been armed, and why the firmware's variables
     /// were out of reach.
     pub trial_unsaved: Option<(String, String)>,
+    /// Kernels kept only by `extra`, given up because the ESP had no room.
+    pub squeezed: Vec<String>,
     /// True when the running kernel was unknown, so reaping was skipped.
     pub gc_skipped: bool,
 }
@@ -81,13 +83,17 @@ where
     /// and onto the ESP, then -- only if the running kernel is known -- reap
     /// everything outside the keep-set from both the ESP and the cache. `/usr`
     /// is never touched.
+    ///
+    /// Reaped entries leave the ESP before any kept kernel is copied, so a new
+    /// tip gets the room the reap frees. When it still does not fit, kernels
+    /// kept only by `extra` are given up, oldest first.
     pub fn update(&mut self) -> Result<UpdateReport, Error> {
         let Survey { kernels, running, cached } = self.survey()?;
         let tips = self.source.tips()?;
         for (ktype, kver) in &tips {
             vlog!("tip: {ktype} -> {kver}");
         }
-        let decision = compute_keep_set(&kernels, running.as_deref(), &tips, &self.cfg);
+        let mut decision = compute_keep_set(&kernels, running.as_deref(), &tips, &self.cfg);
         for keep in &decision.keep {
             vlog!(
                 "keep {} ({})",
@@ -100,9 +106,19 @@ where
         }
 
         let mut report = UpdateReport::default();
+        let may_reap = running.is_some();
+        if may_reap {
+            for k in &decision.reap {
+                vlog!("{}: removing from the ESP", k.kver);
+                self.esp.remove(k)?;
+            }
+        }
 
-        for keep in &decision.keep {
+        for keep in decision.keep.clone() {
             let kver = &keep.kernel.kver;
+            if report.squeezed.contains(kver) {
+                continue;
+            }
             // Copy out of `/usr` into our cache before anything reads it -- this
             // is what lets a kept kernel survive `/usr` being reaped. Skip when
             // already cached (a unique kver pins the bytes).
@@ -141,23 +157,45 @@ where
                 Some(art) => vlog!("{kver}: initrd {}", art.path.display()),
                 None => vlog!("{kver}: no initrd (tier none)"),
             }
-            self.esp.ensure(keep.kernel, &vmlinuz, initrd.as_ref())?;
-            report.kept.push(kver.clone());
+            loop {
+                let why = match self.esp.ensure(keep.kernel, &vmlinuz, initrd.as_ref()) {
+                    Ok(()) => {
+                        report.kept.push(kver.clone());
+                        break;
+                    }
+                    // A compose-time pass has no running kernel to measure
+                    // `extra` against, and an ESP too small for one kernel
+                    // is a sizing mistake to report, not to paper over.
+                    Err(Error::EspFull(why)) if may_reap => why,
+                    Err(e) => return Err(e),
+                };
+                let Some(victim) = squeeze(&mut decision) else {
+                    return Err(Error::EspFull(why));
+                };
+                vlog!("{}: giving it up, {why}", victim.kver);
+                self.esp.remove(victim)?;
+                report.kept.retain(|k| *k != victim.kver);
+                report.squeezed.push(victim.kver.clone());
+                if victim.kver == *kver {
+                    break;
+                }
+            }
         }
 
         self.apply_default(&decision, &mut report, true)?;
 
-        if running.is_none() {
+        if !may_reap {
             vlog!("running kernel unknown: skipping the reap entirely");
             report.gc_skipped = true;
             return Ok(report);
         }
 
         for k in &decision.reap {
-            vlog!("{}: removing from the ESP and evicting from the cache", k.kver);
-            self.esp.remove(k)?;
+            vlog!("{}: evicting from the cache", k.kver);
             self.cache.evict(&k.kver)?;
-            report.reaped.push(k.kver.clone());
+            if !report.squeezed.contains(&k.kver) {
+                report.reaped.push(k.kver.clone());
+            }
         }
         // After the reap, so a failed eviction above keeps its initrds too.
         let keep: BTreeSet<String> =

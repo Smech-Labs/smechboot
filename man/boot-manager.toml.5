@@ -92,7 +92,9 @@ show the boot menu?" below\.
 How many \f[I]additional\f[R] previously booted kernels to keep per kernel type,
 on top of the mandatory set: the running kernel, the last known good one,
 each type's tip, and a not\-yet\-booted update\. \f[CR]0\f[R] keeps only the
-mandatory set\. Default: \f[CR]3\f[R]\.
+mandatory set\. Default: \f[CR]3\f[R]\. This is a ceiling: when the ESP has no
+room for a new kernel, \f[CR]update\f[R] gives up these extra kernels, oldest
+first, until it fits, and reports them as \f[I]squeezed\f[R]\.
 .TP
 \f[B]\f[CB]tries\f[B] \f[BI]integer\f[B]\f[R]
 systemd\-boot boot\-counting attempts, stamped into the entry filename of a

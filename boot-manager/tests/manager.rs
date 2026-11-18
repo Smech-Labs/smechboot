@@ -96,6 +96,10 @@ struct FakeEsp {
     refuse_default: Option<&'static str>,
     /// Every boot-counting try is spent, so `arm_trial` declines.
     spent: bool,
+    /// How many kernels fit on the ESP; None for unbounded.
+    slots: Option<usize>,
+    /// "ensure <kver>" / "remove <kver>", in call order.
+    log: Rc<RefCell<Vec<String>>>,
 }
 
 impl FakeEsp {
@@ -115,12 +119,18 @@ impl EspWriter for FakeEsp {
         _vmlinuz: &Path,
         initrd: Option<&InitrdArtifact>,
     ) -> Result<(), Error> {
+        self.log.borrow_mut().push(format!("ensure {}", kernel.kver));
+        let mut placed = self.placed.borrow_mut();
+        if self.slots.is_some_and(|n| placed.len() >= n && !placed.contains_key(&kernel.kver)) {
+            return Err(Error::EspFull(format!("no room for {}", kernel.kver)));
+        }
         // Records the initrd key placed, or "<none>" for the no-initrd tier.
         let key = initrd.map_or_else(|| "<none>".to_string(), |a| a.key.clone());
-        self.placed.borrow_mut().insert(kernel.kver.clone(), key);
+        placed.insert(kernel.kver.clone(), key);
         Ok(())
     }
     fn remove(&mut self, kernel: &Kernel) -> Result<(), Error> {
+        self.log.borrow_mut().push(format!("remove {}", kernel.kver));
         self.placed.borrow_mut().remove(&kernel.kver);
         Ok(())
     }
@@ -881,4 +891,165 @@ fn a_plain_update_regenerates_nothing() {
 
     assert!(initrd.regenerated.borrow().is_empty());
     assert!(report.regenerated.is_empty());
+}
+
+fn strs(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// An ESP that holds `slots` kernels, already holding `placed`.
+fn esp_with(slots: usize, placed: &[&str]) -> FakeEsp {
+    let esp = FakeEsp { slots: Some(slots), ..FakeEsp::default() };
+    for k in placed {
+        esp.placed.borrow_mut().insert(k.to_string(), format!("hash-{k}"));
+    }
+    esp
+}
+
+/// The ur-framework wedge: a full ESP, a new tip, and an old kernel due to be
+/// reaped. Copying first ran out of room and the reap that would have made
+/// it never ran -- on that pass or any after.
+#[test]
+fn the_reap_frees_the_esp_before_a_new_tip_is_copied() {
+    let journal = FakeJournal {
+        running: Some("6.18.1-stable".to_string()),
+        good: ["6.18.1-stable".to_string(), "6.18.0-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let esp = esp_with(2, &["6.18.0-stable", "6.18.1-stable"]);
+    let mut mgr = Manager::new(
+        source(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd::default(),
+        journal,
+        RetentionConfig { extra: 0 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.reaped, strs(&["6.18.0-stable"]));
+    assert!(report.squeezed.is_empty());
+    let log = esp.log.borrow();
+    let at = |op: &str| log.iter().position(|l| l == op).unwrap();
+    assert!(at("remove 6.18.0-stable") < at("ensure 6.18.2-stable"), "{log:?}");
+    assert_eq!(esp.placed.borrow().keys().cloned().collect::<Vec<_>>(), strs(&["6.18.1-stable", "6.18.2-stable"]));
+}
+
+fn four_kernels() -> FakeSource {
+    FakeSource {
+        kernels: vec![
+            Kernel::new("6.18.3-stable", "stable", 3),
+            Kernel::new("6.18.2-stable", "stable", 2),
+            Kernel::new("6.18.1-stable", "stable", 1),
+            Kernel::new("6.18.0-stable", "stable", 0),
+        ],
+        tips: [("stable".to_string(), "6.18.3-stable".to_string())].into(),
+        devel: BTreeSet::new(),
+    }
+}
+
+fn booted_through_2() -> FakeJournal {
+    FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: strs(&["6.18.2-stable", "6.18.1-stable", "6.18.0-stable"]).into_iter().collect(),
+        ..FakeJournal::default()
+    }
+}
+
+#[test]
+fn a_full_esp_gives_up_the_oldest_extra_so_the_tip_lands() {
+    let esp = esp_with(3, &[]);
+    let cache = FakeCache::default();
+    let initrd = FakeInitrd::default();
+    let mut mgr = Manager::new(
+        four_kernels(),
+        cache.clone(),
+        esp.clone(),
+        initrd.clone(),
+        booted_through_2(),
+        RetentionConfig { extra: 2 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.squeezed, strs(&["6.18.0-stable"]));
+    assert!(report.reaped.is_empty(), "squeezed is reported apart from reaped");
+    let mut kept = report.kept.clone();
+    kept.sort();
+    assert_eq!(kept, strs(&["6.18.1-stable", "6.18.2-stable", "6.18.3-stable"]));
+    assert!(esp.placed.borrow().contains_key("6.18.3-stable"));
+    assert!(!esp.placed.borrow().contains_key("6.18.0-stable"));
+    assert_eq!(cache.evicted.borrow().as_slice(), strs(&["6.18.0-stable"]));
+    assert!(!initrd.retained.borrow().as_ref().unwrap().contains("6.18.0-stable"));
+    assert_eq!(report.trial.as_deref(), Some("6.18.3-stable"));
+}
+
+#[test]
+fn squeezing_can_give_up_the_kernel_being_copied_and_keeps_going() {
+    // Release order differs from listing order: 6.18.10 is the older one, and
+    // it is the kernel being copied when the ESP fills.
+    let source = FakeSource {
+        kernels: vec![
+            Kernel::new("6.18.1-stable", "stable", 2),
+            Kernel::new("6.18.10-stable", "stable", 1),
+            Kernel::new("6.18.2-stable", "stable", 3),
+        ],
+        tips: [("stable".to_string(), "6.18.2-stable".to_string())].into(),
+        devel: BTreeSet::new(),
+    };
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: strs(&["6.18.1-stable", "6.18.10-stable", "6.18.2-stable"]).into_iter().collect(),
+        ..FakeJournal::default()
+    };
+    let esp = esp_with(1, &[]);
+    let mut mgr = Manager::new(
+        source,
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd::default(),
+        journal,
+        RetentionConfig { extra: 2 },
+    );
+    let report = mgr.update().unwrap();
+
+    assert_eq!(report.squeezed, strs(&["6.18.10-stable", "6.18.1-stable"]));
+    assert_eq!(report.kept, strs(&["6.18.2-stable"]));
+    assert_eq!(esp.placed.borrow().keys().cloned().collect::<Vec<_>>(), strs(&["6.18.2-stable"]));
+}
+
+#[test]
+fn the_mandatory_set_is_never_squeezed() {
+    let esp = esp_with(1, &[]);
+    let cache = FakeCache::default();
+    let mut mgr = Manager::new(
+        four_kernels(),
+        cache.clone(),
+        esp.clone(),
+        FakeInitrd::default(),
+        booted_through_2(),
+        RetentionConfig { extra: 2 },
+    );
+    let err = mgr.update().unwrap_err();
+
+    assert!(matches!(err, Error::EspFull(_)), "{err}");
+    // Both extras went before the pass gave up; the running kernel holds the
+    // one slot and the tip has nowhere to go.
+    assert_eq!(esp.placed.borrow().keys().cloned().collect::<Vec<_>>(), strs(&["6.18.2-stable"]));
+    assert!(cache.evicted.borrow().is_empty(), "a failed pass evicts nothing");
+}
+
+#[test]
+fn with_the_running_kernel_unknown_a_full_esp_fails_rather_than_squeezes() {
+    let journal = FakeJournal { running: None, ..booted_through_2() };
+    let esp = esp_with(3, &[]);
+    let mut mgr = Manager::new(
+        four_kernels(),
+        FakeCache::default(),
+        esp.clone(),
+        FakeInitrd::default(),
+        journal,
+        RetentionConfig { extra: 2 },
+    );
+    assert!(matches!(mgr.update().unwrap_err(), Error::EspFull(_)));
+    assert!(!esp.log.borrow().iter().any(|l| l.starts_with("remove ")));
 }

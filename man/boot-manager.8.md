@@ -115,7 +115,11 @@ mounts this pass writes to are named, which is something a package trigger
 has no way to express.
 
 It prints what it kept and what it reaped, and where the saved default and
-the one-shot entry went.
+the one-shot entry went. Reaped kernels leave the ESP before anything new is
+copied onto it. If a kernel still won't fit, the pass gives up kernels kept
+only by *extra*, oldest first, and prints them as *squeezed*. If the running
+kernel, the tip and the last known good one don't fit together, the pass
+fails without copying anything partial.
 
 ## mount-modules
 

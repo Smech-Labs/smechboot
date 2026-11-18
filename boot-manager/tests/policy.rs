@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use boot_manager::kernel::Kernel;
 use boot_manager::policy::{
-    choose_default, choose_trial, compute_keep_set, DefaultChoice, KeepDecision, KeepReason,
+    choose_default, choose_trial, compute_keep_set, squeeze, DefaultChoice, KeepDecision, KeepReason,
     RetentionConfig, Saved, SavedDefault, SeedReason,
 };
 
@@ -414,4 +414,27 @@ fn reasons_render_for_the_trace() {
 #[test]
 fn retention_keeps_one_extra_by_default() {
     assert_eq!(RetentionConfig::default().extra, 1);
+}
+
+#[test]
+fn squeeze_gives_up_the_oldest_extra_only_kernel() {
+    let kernels = vec![
+        Kernel::new("6.18.3-stable", "stable", 3),
+        Kernel::new("6.18.2-stable", "stable", 2).booted(true),
+        Kernel::new("6.18.1-stable", "stable", 1).booted(true),
+        Kernel::new("6.18.0-stable", "stable", 0).booted(true),
+        Kernel::new("6.17.9-stable", "stable", 9).booted(true),
+    ];
+    let t = tips(&[("stable", "6.18.3-stable")]);
+    // Running an old kernel that `extra` would also keep: it must never go.
+    let mut d = compute_keep_set(&kernels, Some("6.18.0-stable"), &t, &RetentionConfig { extra: 3 });
+    let order: Vec<_> = std::iter::from_fn(|| squeeze(&mut d).map(|k| k.kver.clone())).collect();
+
+    assert_eq!(order, ["6.18.1-stable", "6.18.2-stable"]);
+    let mut left: Vec<_> = d.keep.iter().map(|k| k.kernel.kver.as_str()).collect();
+    left.sort();
+    // tip, running, last-good (release 9) stay.
+    assert_eq!(left, ["6.17.9-stable", "6.18.0-stable", "6.18.3-stable"]);
+    assert!(d.reap.iter().any(|k| k.kver == "6.18.1-stable"));
+    assert!(d.reap.iter().any(|k| k.kver == "6.18.2-stable"));
 }
