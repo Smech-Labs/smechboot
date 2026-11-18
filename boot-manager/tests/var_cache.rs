@@ -288,3 +288,72 @@ fn a_failed_import_copy_leaves_nothing_behind() {
     let left: Vec<_> = fs::read_dir(&kdir).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
     assert!(left.is_empty(), "left behind: {left:?}");
 }
+
+fn upper(state: &Path, kver: &str) -> std::path::PathBuf {
+    state.join("kernels").join(kver).join("upper")
+}
+
+#[test]
+fn a_kernel_with_nothing_built_locally_has_no_fingerprint() {
+    let (state, usr, mut cache) = setup();
+    let k = Kernel::new("7.1.3-stable", "stable", 1);
+    assert_eq!(cache.local_modules(&k.kver).unwrap(), None, "not even cached yet");
+    cache.import(&k, &artifacts(usr.path(), &k.kver, false)).unwrap();
+    cache.materialize(&k.kver).unwrap();
+    assert!(upper(state.path(), &k.kver).is_dir());
+    assert_eq!(cache.local_modules(&k.kver).unwrap(), None, "an empty upper is nothing built");
+}
+
+#[test]
+fn the_fingerprint_follows_the_upper_by_content() {
+    let (state, _usr, cache) = setup();
+    let kver = "7.1.3-stable";
+    let up = upper(state.path(), kver);
+    let ko = up.join("updates/dkms/ixgbe.ko");
+    fs::create_dir_all(ko.parent().unwrap()).unwrap();
+    fs::write(&ko, "KO v1").unwrap();
+    fs::write(up.join("modules.dep"), "updates/dkms/ixgbe.ko:\n").unwrap();
+
+    let first = cache.local_modules(kver).unwrap().expect("a DKMS module is local");
+    // depmod rewriting the same bytes is no change.
+    fs::write(up.join("modules.dep"), "updates/dkms/ixgbe.ko:\n").unwrap();
+    assert_eq!(cache.local_modules(kver).unwrap().as_ref(), Some(&first));
+
+    fs::write(&ko, "KO v2").unwrap();
+    let rebuilt = cache.local_modules(kver).unwrap().unwrap();
+    assert_ne!(rebuilt, first, "a rebuilt module is a change");
+
+    fs::rename(&ko, ko.with_file_name("ixgbe2.ko")).unwrap();
+    assert_ne!(cache.local_modules(kver).unwrap().unwrap(), rebuilt, "so is a rename");
+
+    std::os::unix::fs::symlink("ixgbe2.ko", ko.with_file_name("link.ko")).unwrap();
+    let linked = cache.local_modules(kver).unwrap().unwrap();
+    assert_ne!(linked, rebuilt);
+
+    fs::remove_dir_all(&up).unwrap();
+    assert_eq!(cache.local_modules(kver).unwrap(), None);
+}
+
+/// A live root keeps the upper on a tmpfs under `volatile/`; DKMS modules
+/// built there count the same.
+#[test]
+fn a_volatile_upper_counts_too() {
+    let (state, _usr, cache) = setup();
+    let kver = "7.1.3-stable";
+    let vol = state.path().join("kernels").join(kver).join("volatile/upper/extra");
+    fs::create_dir_all(&vol).unwrap();
+    fs::write(vol.join("m.ko"), "KO").unwrap();
+    let on_tmpfs = cache.local_modules(kver).unwrap().expect("volatile upper is local");
+
+    let disk = upper(state.path(), kver).join("extra");
+    fs::create_dir_all(&disk).unwrap();
+    fs::write(disk.join("m.ko"), "KO").unwrap();
+    fs::remove_dir_all(state.path().join("kernels").join(kver).join("volatile")).unwrap();
+    assert_ne!(cache.local_modules(kver).unwrap().unwrap(), on_tmpfs, "where it lives is part of it");
+}
+
+#[test]
+fn local_modules_refuses_a_bad_kver() {
+    let (_state, _usr, cache) = setup();
+    assert!(cache.local_modules("../etc").is_err());
+}

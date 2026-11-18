@@ -305,3 +305,37 @@ fn an_orphan_that_cannot_be_removed_is_skipped() {
         assert!(stuck_left, "the stuck orphan stays");
     }
 }
+
+/// A machine without DKMS must not rebuild every initrd on upgrade: with no
+/// local modules the key is the one the `(kver, template)` hash always gave.
+#[test]
+fn no_local_modules_keeps_the_key_it_always_had() {
+    let state = TempDir::new().unwrap();
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+    let art = host.resolve(&Kernel::new("7.1.3-stable", "stable", 4), Path::new("/x")).unwrap().unwrap();
+    assert_eq!(art.key, "5bd8eacfbff796ae");
+}
+
+/// A DKMS install changes the kernel's local-modules fingerprint, and the
+/// initrd built before it no longer matches: it is rebuilt with the new
+/// module in it, and the stale image is reaped.
+#[test]
+fn locally_built_modules_change_the_key_and_rebuild() {
+    let state = TempDir::new().unwrap();
+    let modules = Path::new("/x/modules");
+    let kdir = state.path().join("initrds/7.1.3-stable");
+    let mut host = HostInitrd::new(state.path(), template(), MemoryGenerator::default());
+    let plain = Kernel::new("7.1.3-stable", "stable", 4);
+    let with = |fp: &str| Kernel { local_modules: Some(fp.to_string()), ..plain.clone() };
+
+    let before = host.resolve(&plain, modules).unwrap().unwrap();
+    let after = host.resolve(&with("aaaa"), modules).unwrap().unwrap();
+    assert_ne!(after.key, before.key);
+    assert!(after.fresh);
+    assert!(!kdir.join(format!("{}.img", before.key)).exists(), "stale image must be reaped");
+
+    let again = host.resolve(&with("aaaa"), modules).unwrap().unwrap();
+    assert_eq!((again.key.as_str(), again.fresh), (after.key.as_str(), false));
+    assert_ne!(host.resolve(&with("bbbb"), modules).unwrap().unwrap().key, after.key);
+    assert_eq!(host.generator().calls.len(), 3);
+}

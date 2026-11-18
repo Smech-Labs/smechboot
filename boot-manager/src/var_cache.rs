@@ -262,6 +262,72 @@ impl<M: Mounter> KernelCache for VarKernelCache<M> {
         valid_kver(kver)?;
         Ok(self.kmoddir_link(kver))
     }
+
+    /// Hashes the overlay upper -- on disk, or on the `volatile/` tmpfs --
+    /// by contents rather than mtimes, so a `depmod` that rewrites identical
+    /// files, or a rebuild that reproduces a module bit for bit, keeps the key.
+    fn local_modules(&self, kver: &str) -> Result<Option<String>, Error> {
+        valid_kver(kver)?;
+        let mut h = Fnv::new();
+        let mut any = false;
+        for (tag, upper) in [("disk", self.upper(kver)), ("volatile", self.volatile(kver).join("upper"))] {
+            h.write(tag.as_bytes());
+            any |= hash_tree(&upper, &upper, &mut h)?;
+        }
+        Ok(any.then(|| format!("{:016x}", h.0)))
+    }
+}
+
+/// FNV-1a, the non-cryptographic cache key the initrd tiers use too.
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes.iter().chain(b"\0") {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+/// Feed every entry under `dir` into `h` in name order: its path relative to
+/// `root`, its kind, and its contents, link target or device number. A
+/// whiteout is a 0/0 character device, so a removed base module counts too.
+/// Returns whether there was any entry; a missing `dir` has none.
+fn hash_tree(root: &Path, dir: &Path, h: &mut Fnv) -> Result<bool, Error> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let mut entries = fsops::read_dir_or_empty(dir).map_err(Error::Store)?;
+    entries.sort_by_key(|e| e.file_name());
+    let any = !entries.is_empty();
+    for entry in entries {
+        let path = entry.path();
+        let md = fs::symlink_metadata(&path).map_err(|e| Error::Store(format!("stat {}: {e}", path.display())))?;
+        let rel = path.strip_prefix(root).unwrap_or(&path);
+        h.write(rel.as_os_str().as_encoded_bytes());
+        let ft = md.file_type();
+        if ft.is_dir() {
+            h.write(b"d");
+            hash_tree(root, &path, h)?;
+        } else if ft.is_file() {
+            h.write(b"f");
+            let bytes = fs::read(&path).map_err(|e| Error::Store(format!("read {}: {e}", path.display())))?;
+            h.write(&bytes);
+        } else if ft.is_symlink() {
+            h.write(b"l");
+            let target = fs::read_link(&path).map_err(|e| Error::Store(format!("readlink {}: {e}", path.display())))?;
+            h.write(target.as_os_str().as_encoded_bytes());
+        } else if ft.is_char_device() {
+            h.write(b"c");
+            h.write(&md.rdev().to_le_bytes());
+        } else {
+            h.write(b"?");
+        }
+    }
+    Ok(any)
 }
 
 // --- real mount backend -----------------------------------------------------

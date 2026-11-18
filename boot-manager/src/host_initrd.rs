@@ -9,9 +9,12 @@
 //! prepends it to whatever this tier resolves.
 //!
 //! Generated initrds are cached under `<state>/initrds/<kver>/<key>.img`, keyed
-//! by an inputs hash of `(kver, template)`. A unique `<kver>` already pins the
-//! module content (the crate-wide invariant), so hashing the modules themselves
-//! is unnecessary; the template stands in for "engine + config". It is hashed
+//! by an inputs hash of `(kver, template)`, plus the kernel's
+//! [`local_modules`](Kernel::local_modules) fingerprint when it has one. A
+//! unique `<kver>` pins the shipped modules (the crate-wide invariant), so only
+//! what this machine built on top -- DKMS -- needs hashing; leaving it out when
+//! there is none keeps the key a machine without DKMS always had. The template
+//! stands in for "engine + config". It is hashed
 //! before substitution, so a compose-time pass rooted elsewhere and the booted
 //! system's own pass share a key -- which is what lets the booted system reuse
 //! the initrd its installer built. `resolve`
@@ -113,7 +116,7 @@ impl<G: Generator> HostInitrd<G> {
     ) -> Result<Option<InitrdArtifact>, Error> {
         let kver = &kernel.kver;
         valid_kver(kver)?;
-        let key = inputs_key(kver, &self.template);
+        let key = inputs_key(kver, &self.template, kernel.local_modules.as_deref());
         let kdir = self.dir.join(kver);
         let out = kdir.join(format!("{key}.img"));
 
@@ -162,14 +165,20 @@ impl<G: Generator> HostInitrd<G> {
     }
 }
 
-/// FNV-1a over `(kver, template)`. Non-cryptographic and dependency-free -- a
-/// cache key, not a trust boundary -- and stable across builds so the `/var`
-/// cache survives upgrades (a format change merely forces one rebuild).
-fn inputs_key(kver: &str, template: &[String]) -> String {
+/// FNV-1a over `(kver, template, local)`. Non-cryptographic and
+/// dependency-free -- a cache key, not a trust boundary -- and stable across
+/// builds so the `/var` cache survives upgrades (a format change merely forces
+/// one rebuild).
+fn inputs_key(kver: &str, template: &[String], local: Option<&str>) -> String {
     let mut buf = String::from(kver);
     for arg in template {
         buf.push('\0');
         buf.push_str(arg);
+    }
+    if let Some(fp) = local {
+        // Cannot collide with a template element: those never hold a NUL.
+        buf.push_str("\0\0local=");
+        buf.push_str(fp);
     }
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in buf.as_bytes() {

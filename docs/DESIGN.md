@@ -304,8 +304,17 @@ that is not ours says which kernel to boot, and a one-shot would override it.
   boot-manager owns host generation -- the single entrance point, invoked by the
   install-time `boot-manager update` trigger, never a per-package generator
   step. Host-generated initrds are cached in writable `/var`, keyed by a hash of
-  the kver and the command template (which stands in for engine and config), so
-  `update` regenerates only on a cache miss and the ESP write stays a cheap
+  the kver and the command template (which stands in for engine and config),
+  plus -- only when there is one -- a content hash of the kernel's overlay upper
+  (`KernelCache::local_modules`), so a DKMS install or rebuild for a kept kernel
+  regenerates that kernel's initrd on the next pass. The kver already pins the
+  shipped modules, so only the local layer needs hashing, and leaving it out
+  when it is empty keeps every DKMS-free key what it was. This does rebuild a
+  proven fallback's initrd unasked, which is deliberate: DKMS has already
+  changed that kernel's module tree, and an initrd that still carries the old
+  in-tree driver loads it first and shadows the DKMS one. A failed rebuild fails
+  the pass before the ESP is touched, so the fallback keeps booting its old
+  copy. `update` regenerates only on a cache miss and the ESP write stays a cheap
   byte-copy off the boot-critical path. The ESP keeps that key beside its copy
   (`$BOOT/<token>/<kver>/initrd.key`) and recopies when it changes, so a new
   template reaches kernels already on the menu. The key does not see the

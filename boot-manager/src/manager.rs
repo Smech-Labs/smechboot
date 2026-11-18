@@ -234,6 +234,10 @@ where
         let mut kernels: Vec<_> = known.into_values().collect();
         for k in &mut kernels {
             k.booted_ok = self.journal.is_booted_ok(&k.kver)?;
+            k.local_modules = self.cache.local_modules(&k.kver)?;
+            if let Some(fp) = &k.local_modules {
+                vlog!("{}: locally built modules, fingerprint {fp}", k.kver);
+            }
         }
         vlog!(
             "booted-ok: {}",

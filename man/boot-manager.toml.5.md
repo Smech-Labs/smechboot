@@ -159,8 +159,9 @@ These placeholders are substituted per kernel:
     runs the pass.
 
 Generated initrds are cached under */var/lib/boot-manager/initrds/\<kver\>/*,
-keyed by (*kver*, *template*). Change the template, and the next pass
-regenerates and reaps what it superseded. A kernel's directory goes when the
+keyed by (*kver*, *template*), plus the modules built locally for that
+kernel (DKMS) when there are any. Change the template, or install or rebuild
+a DKMS module, and the next pass regenerates and reaps what it superseded. A kernel's directory goes when the
 kernel is reaped, and so does any left by a kernel that's no longer kept. The
 key is taken before substitution, so a compose-time pass and the composed
 system's own passes share it.

@@ -89,4 +89,12 @@ pub trait KernelCache {
     fn kmoddir(&self, kver: &str) -> Result<PathBuf, Error> {
         self.modules_dir(kver)
     }
+
+    /// A fingerprint of what this machine added to the kernel's module tree
+    /// (DKMS builds, a rerun `depmod`), or None when it added nothing. It
+    /// changes whenever those files do, which is what tells an initrd built
+    /// before a DKMS install from one built after.
+    fn local_modules(&self, _kver: &str) -> Result<Option<String>, Error> {
+        Ok(None)
+    }
 }

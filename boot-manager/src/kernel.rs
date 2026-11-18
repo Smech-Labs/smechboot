@@ -21,11 +21,15 @@ pub struct Kernel {
     pub release: u64,
     /// A success marker exists for this kver (see [`crate::journal`]).
     pub booted_ok: bool,
+    /// Fingerprint of the modules built on this machine for this kernel (DKMS
+    /// and the like, in the cache's overlay upper), or None when there are
+    /// none. Filled from the cache, as `booted_ok` is from the journal.
+    pub local_modules: Option<String>,
 }
 
 impl Kernel {
     pub fn new(kver: impl Into<String>, ktype: impl Into<String>, release: u64) -> Self {
-        Kernel { kver: kver.into(), ktype: ktype.into(), release, booted_ok: false }
+        Kernel { kver: kver.into(), ktype: ktype.into(), release, booted_ok: false, local_modules: None }
     }
 
     pub fn booted(mut self, ok: bool) -> Self {

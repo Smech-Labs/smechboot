@@ -53,6 +53,8 @@ struct FakeCache {
     imported: Rc<RefCell<Vec<String>>>,
     materialized: Rc<RefCell<Vec<String>>>,
     evicted: Rc<RefCell<Vec<String>>>,
+    /// kver -> local-modules fingerprint, as DKMS would leave behind.
+    local: Rc<RefCell<BTreeMap<String, String>>>,
 }
 
 impl KernelCache for FakeCache {
@@ -72,6 +74,9 @@ impl KernelCache for FakeCache {
         self.held.borrow_mut().remove(kver);
         self.evicted.borrow_mut().push(kver.to_string());
         Ok(())
+    }
+    fn local_modules(&self, kver: &str) -> Result<Option<String>, Error> {
+        Ok(self.local.borrow().get(kver).cloned())
     }
     fn vmlinuz(&self, kver: &str) -> Result<PathBuf, Error> {
         Ok(PathBuf::from(format!("/var/lib/boot-manager/kernels/{kver}/vmlinuz")))
@@ -161,10 +166,13 @@ impl EspWriter for FakeEsp {
 struct FakeInitrd {
     retained: Rc<RefCell<Option<BTreeSet<String>>>>,
     regenerated: Rc<RefCell<Vec<String>>>,
+    /// kver -> the local-modules fingerprint each resolve was handed.
+    seen_local: Rc<RefCell<BTreeMap<String, Option<String>>>>,
 }
 
 impl InitrdProvider for FakeInitrd {
     fn resolve(&mut self, kernel: &Kernel, _modules_dir: &Path) -> Result<Option<InitrdArtifact>, Error> {
+        self.seen_local.borrow_mut().insert(kernel.kver.clone(), kernel.local_modules.clone());
         Ok(Some(InitrdArtifact {
             path: PathBuf::from(format!("/var/cache/boot-manager/{}.img", kernel.kver)),
             key: format!("hash-{}", kernel.kver),
@@ -1052,4 +1060,31 @@ fn with_the_running_kernel_unknown_a_full_esp_fails_rather_than_squeezes() {
     );
     assert!(matches!(mgr.update().unwrap_err(), Error::EspFull(_)));
     assert!(!esp.log.borrow().iter().any(|l| l.starts_with("remove ")));
+}
+
+/// The initrd tier keys on what DKMS built, so it must be told: the cache's
+/// fingerprint reaches the provider on the kernel it resolves.
+#[test]
+fn the_initrd_tier_is_handed_each_kernels_local_modules() {
+    let journal = FakeJournal {
+        running: Some("6.18.2-stable".to_string()),
+        good: ["6.18.2-stable".to_string(), "6.18.1-stable".to_string()].into(),
+        ..FakeJournal::default()
+    };
+    let cache = FakeCache::default();
+    cache.local.borrow_mut().insert("6.18.2-stable".to_string(), "f00d".to_string());
+    let initrd = FakeInitrd::default();
+    let mut mgr = Manager::new(
+        source(),
+        cache,
+        FakeEsp::default(),
+        initrd.clone(),
+        journal,
+        RetentionConfig { extra: 1 },
+    );
+    mgr.update().unwrap();
+
+    let seen = initrd.seen_local.borrow();
+    assert_eq!(seen.get("6.18.2-stable"), Some(&Some("f00d".to_string())));
+    assert_eq!(seen.get("6.18.1-stable"), Some(&None));
 }

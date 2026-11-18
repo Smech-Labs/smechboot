@@ -55,7 +55,10 @@ entries, and reaping happens in that cache. */usr* is never written to.
 A kernel in the menu is a promise that it will boot. So every kept kernel is
 made fully resident: its image is mounted read-only, and a writable overlay
 is stacked over its module tree. That leaves room for locally built (DKMS)
-modules without breaking the signed base.
+modules without breaking the signed base. With the host initrd tier, the
+next `update` after a DKMS install rebuilds that kernel's initrd so the
+module is there at early boot, too. Run `boot-manager update` once DKMS is
+done; nothing else needs regenerating.
 
 ## Why is there no command line for any of this?
 
@@ -280,7 +283,8 @@ it writes the marker and leaves the default alone.
 
 */var/lib/boot-manager/initrds/\<kver\>/*
 :   Host-generated initrds and early microcode images, keyed by a hash of
-    their inputs: the kernel version and the initrd *template*.
+    their inputs: the kernel version, the initrd *template*, and the
+    contents of the kernel's overlay upper (locally built modules), if any.
     `update --regenerate-initrd` rebuilds them in place. A pass that reaps
     removes every kver's directory here that isn't kept.
 
